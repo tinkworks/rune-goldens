@@ -73,6 +73,9 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
         (Ok(g), Ok(a)) => (g, a),
         (Err(e), _) | (_, Err(e)) => return no_answer(e.to_string()),
     };
+    if same_folder(goldens, actual) {
+        return no_answer("the goldens and the new files are one folder; a folder always matches itself".to_owned());
+    }
     if actual_items.is_empty() {
         return no_answer(format!("no pictures or trees in \"{}\", nothing to compare", escape(&actual.display().to_string())));
     }
@@ -86,6 +89,19 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
     }
 
     let items: BTreeSet<&Item> = golden_items.keys().chain(actual_items.keys()).collect();
+    if let Some(dir) = &options.diff_dir {
+        // A picture of the difference left by an earlier run would show one that may be gone. Every scene named in
+        // either folder starts clean, whatever happens to it below.
+        for item in items.iter().filter(|i| i.kind == Kind::Picture) {
+            let name = format!("{}.diff.png", item.scene);
+            match fs::remove_file(dir.join(&name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return no_answer(format!("can't remove an old {name}: {e}"));
+                }
+                _ => {}
+            }
+        }
+    }
     let (mut matched, mut differ, mut unanswered) = (0usize, 0usize, 0usize);
     let mut text = String::new();
     let mut to_accept = BTreeSet::new();
@@ -126,7 +142,7 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
         && !to_accept.is_empty()
     {
         let scenes: Vec<_> = to_accept.into_iter().collect();
-        text.push_str(&format!("to accept the new ones: rune-goldens accept --goldens {g} --actual {a} {}\n", scenes.join(" ")));
+        text.push_str(&format!("to accept the new ones: rune-goldens accept --goldens {g} --actual {a} -- {}\n", scenes.join(" ")));
     }
     let code = if unanswered > 0 {
         NO_ANSWER
@@ -182,11 +198,7 @@ fn pictures(item: &Item, golden: &[u8], actual: &[u8], options: &Options) -> Sta
                 .map_err(Unusable)
                 .and_then(|png| scene::write_atomic(dir, &name, &png))
                 .map(|()| format!("; difference: {}", escape(&dir.join(&name).display().to_string()))),
-            // A picture left by an earlier run would show a difference that is gone.
-            _ => match fs::remove_file(dir.join(&name)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Unusable(format!("can't remove an old {name}: {e}"))),
-                _ => Ok(String::new()),
-            },
+            _ => Ok(String::new()),
         };
         match written {
             Ok(s) => where_ = s,

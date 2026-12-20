@@ -341,3 +341,54 @@ fn accepting_then_comparing_passes() {
         assert_eq!(code(&run(&[&"compare", &g, &a])), 0, "round {round}");
     }
 }
+
+#[test]
+fn a_folder_compared_with_itself_or_a_link_to_it_is_refused() {
+    let g = dir("selfsame_g");
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    let out = run(&[&"compare", &g, &g]);
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert!(stdout(&out).contains("one folder"), "{}", stdout(&out));
+    let link = dir("selfsame_link").join("l");
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&g, &link).unwrap();
+    assert_eq!(code(&run(&[&"compare", &g, &link])), 2);
+}
+
+#[test]
+fn a_stale_picture_of_the_difference_is_removed_whatever_happens_to_the_scene() {
+    let (g, a, out_dir) = (dir("stale_g"), dir("stale_a"), dir("stale_out"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&g, "gone.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [9; 4]));
+    put(&a, "gone.png", &flat(2, 2, [9; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &out_dir])), 1);
+    assert!(out_dir.join("s.diff.png").exists() && out_dir.join("gone.diff.png").exists());
+    // Now the size differs, and the other scene has no new picture.
+    put(&a, "s.png", &flat(3, 3, [9; 4]));
+    fs::remove_file(a.join("gone.png")).unwrap();
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &out_dir])), 1);
+    assert!(!out_dir.join("s.diff.png").exists() && !out_dir.join("gone.diff.png").exists());
+}
+
+#[test]
+fn the_accept_command_is_printed_with_the_end_of_options_marker() {
+    let (g, a) = (dir("marker_g"), dir("marker_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [9; 4]));
+    let text = stdout(&run(&[&"compare", &g, &a]));
+    assert!(text.contains(" -- s\n"), "{text}");
+}
+
+#[test]
+fn trees_with_children_in_another_order_differ() {
+    let (g, a) = (dir("order_g"), dir("order_a"));
+    let tree = |kids: &str| format!(r#"{{"version":1,"root":{{"role":"w","children":[{kids}]}}}}"#);
+    let ok = r#"{"role":"button","key":"ok","name":"OK"}"#;
+    let warning = r#"{"role":"text","name":"Warning"}"#;
+    put(&g, "s.a11y.json", tree(&format!("{ok},{warning}")).as_bytes());
+    put(&a, "s.a11y.json", tree(&format!("{warning},{ok}")).as_bytes());
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 1, "{}", stdout(&out));
+    assert!(stdout(&out).contains("/w: children are in another order"), "{}", stdout(&out));
+}

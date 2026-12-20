@@ -24,13 +24,15 @@
 //!
 //! Children are matched by `key` when they have one, and otherwise by position among the siblings without a key. A
 //! child in one tree and not the other is reported as missing or added; matched children are compared by role, name
-//! and states; and when keyed children appear in another order, that is reported once, at their parent.
+//! and states; and the order of the matched children, those with a key and those without together, is the reading
+//! order and must be the same: when it is not, that is reported once, at their parent. Children without a key are
+//! matched by position, so moving one of them shows as a change of the children it passes, not as a move.
 //!
 //! A difference is reported by its path: `/window[settings]/button[save]` is the child with key `save` of the root,
 //! whose key is `settings`; `/window/list#1` is the second child without a key, with role `list`. The path uses the
 //! golden's roles, and the actual's for what was added.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Deserialize;
 
@@ -133,45 +135,59 @@ fn node(path: &str, golden: &Node, actual: &Node, out: &mut Vec<Difference>) {
     children(path, golden, actual, out);
 }
 
-fn keyless(n: &Node) -> Vec<&Node> {
-    n.children.iter().filter(|c| c.key.is_none()).collect()
+/// How a child is matched: by its key, or by its position among the siblings without a key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Id<'a> {
+    Key(&'a str),
+    Position(usize),
 }
 
-/// Children paired by key, or by position among those without one.
+/// The children of a node with the way each is matched, in reading order.
+fn identified(n: &Node) -> Vec<(Id<'_>, &Node)> {
+    let mut position = 0;
+    n.children
+        .iter()
+        .map(|c| {
+            if let Some(key) = &c.key {
+                (Id::Key(key), c)
+            } else {
+                position += 1;
+                (Id::Position(position - 1), c)
+            }
+        })
+        .collect()
+}
+
+fn segment_of(id: Id<'_>, child: &Node) -> String {
+    segment(child, if let Id::Position(i) = id { Some(i) } else { None })
+}
+
+/// Children paired by key, or by position among those without one. Pairs are compared, the others are missing or
+/// added, and the order of all the pairs, of both kinds, must be the same in both trees.
 fn children(path: &str, golden: &Node, actual: &Node, out: &mut Vec<Difference>) {
-    let (gk, ak) = (keyless(golden), keyless(actual));
-    for (i, g) in gk.iter().enumerate() {
-        let here = format!("{path}/{}", segment(g, Some(i)));
-        match ak.get(i) {
-            Some(a) => node(&here, g, a, out),
-            None => out.push(Difference { path: here, what: "missing".to_owned() }),
+    fn order<'a>(own: &[(Id<'a>, &Node)], other: &HashMap<Id<'a>, &Node>) -> Vec<Id<'a>> {
+        own.iter().map(|(id, _)| *id).filter(|id| other.contains_key(id)).collect()
+    }
+    let (gs, as_) = (identified(golden), identified(actual));
+    let in_actual: HashMap<Id<'_>, &Node> = as_.iter().copied().collect();
+    let in_golden: HashMap<Id<'_>, &Node> = gs.iter().copied().collect();
+    // Without a key first, then with, as the first version of this format reported them.
+    for keyed in [false, true] {
+        for (id, g) in gs.iter().filter(|(id, _)| matches!(id, Id::Key(_)) == keyed) {
+            let here = format!("{path}/{}", segment_of(*id, g));
+            match in_actual.get(id) {
+                Some(a) => node(&here, g, a, out),
+                None => out.push(Difference { path: here, what: "missing".to_owned() }),
+            }
+        }
+        for (id, a) in as_.iter().filter(|(id, _)| matches!(id, Id::Key(_)) == keyed) {
+            if !in_golden.contains_key(id) {
+                out.push(Difference { path: format!("{path}/{}", segment_of(*id, a)), what: "added".to_owned() });
+            }
         }
     }
-    for (i, a) in ak.iter().enumerate().skip(gk.len()) {
-        out.push(Difference { path: format!("{path}/{}", segment(a, Some(i))), what: "added".to_owned() });
-    }
-    for g in golden.children.iter().filter(|c| c.key.is_some()) {
-        let here = format!("{path}/{}", segment(g, None));
-        match actual.children.iter().find(|a| a.key == g.key) {
-            Some(a) => node(&here, g, a, out),
-            None => out.push(Difference { path: here, what: "missing".to_owned() }),
-        }
-    }
-    for a in actual.children.iter().filter(|c| c.key.is_some()) {
-        if !golden.children.iter().any(|g| g.key == a.key) {
-            out.push(Difference { path: format!("{path}/{}", segment(a, None)), what: "added".to_owned() });
-        }
-    }
-    let order = |n: &Node, other: &Node| {
-        n.children
-            .iter()
-            .filter_map(|c| c.key.as_ref())
-            .filter(|k| other.children.iter().any(|o| o.key.as_ref() == Some(k)))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    if order(golden, actual) != order(actual, golden) {
-        out.push(Difference { path: path.to_owned(), what: "children with keys are in another order".to_owned() });
+    if order(&gs, &in_actual) != order(&as_, &in_golden) {
+        out.push(Difference { path: path.to_owned(), what: "children are in another order".to_owned() });
     }
 }
 
@@ -221,7 +237,48 @@ mod tests {
         assert_eq!(diffs(g, a), ["/w/d#1: missing", "/w/a[1]: missing", "/w/x[3]: added"]);
         let g = r#"{"role":"w","children":[{"role":"a","key":"1"},{"role":"b","key":"2"}]}"#;
         let a = r#"{"role":"w","children":[{"role":"b","key":"2"},{"role":"a","key":"1"}]}"#;
-        assert_eq!(diffs(g, a), ["/w: children with keys are in another order"]);
+        assert_eq!(diffs(g, a), ["/w: children are in another order"]);
+    }
+
+    #[test]
+    fn a_keyed_and_a_keyless_child_in_another_order_is_a_difference() {
+        let g = r#"{"role":"w","children":[{"role":"button","key":"ok","name":"OK"},{"role":"text","name":"Warning"}]}"#;
+        let a = r#"{"role":"w","children":[{"role":"text","name":"Warning"},{"role":"button","key":"ok","name":"OK"}]}"#;
+        assert_eq!(diffs(g, a), ["/w: children are in another order"]);
+        assert_eq!(diffs(a, g), ["/w: children are in another order"]);
+    }
+
+    #[test]
+    fn any_reordering_of_different_children_is_a_difference() {
+        use crate::picture::tests::Rng;
+        let mut rng = Rng(0x5EED);
+        for _ in 0..200 {
+            let count = 2 + rng.below(6) as usize;
+            // Every child differs from the others in its role; some have a key, some not.
+            let kinds: Vec<bool> = (0..count).map(|_| rng.below(2) == 0).collect();
+            let child = |i: usize| {
+                if kinds[i] { format!(r#"{{"role":"r{i}","key":"k{i}"}}"#) } else { format!(r#"{{"role":"r{i}"}}"#) }
+            };
+            let mut order: Vec<usize> = (0..count).collect();
+            for i in (1..count).rev() {
+                order.swap(i, rng.below(u32::try_from(i + 1).unwrap()) as usize);
+            }
+            let list = |o: &[usize]| o.iter().map(|&i| child(i)).collect::<Vec<_>>().join(",");
+            let g = format!(r#"{{"role":"w","children":[{}]}}"#, list(&(0..count).collect::<Vec<_>>()));
+            let a = format!(r#"{{"role":"w","children":[{}]}}"#, list(&order));
+            let same = order.iter().copied().eq(0..count);
+            assert_eq!(diffs(&g, &a).is_empty(), same, "{order:?} {kinds:?}");
+            assert_eq!(diffs(&a, &g).is_empty(), same, "{order:?} {kinds:?}");
+        }
+    }
+
+    #[test]
+    fn many_keyed_children_compare_in_linear_time() {
+        let list = |n: usize| (0..n).map(|i| format!(r#"{{"role":"r","key":"k{i}"}}"#)).collect::<Vec<_>>().join(",");
+        let t = tree(&format!(r#"{{"role":"w","children":[{}]}}"#, list(50_000)));
+        let start = std::time::Instant::now();
+        assert_eq!(compare(&t, &t), Vec::new());
+        assert!(start.elapsed().as_secs() < 1);
     }
 
     #[test]

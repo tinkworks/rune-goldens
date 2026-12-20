@@ -40,9 +40,10 @@ Every scene in either folder is compared. A line is printed for each file that d
 | `--tolerance N` | A color channel, alpha too, may differ by up to N (0 to 255, default 0) and still be equal. |
 | `--max-diff-pixels N` | A picture fails when more than N pixels differ. |
 | `--max-diff-share F` | A picture fails when more than the share F (0 to 1) of its pixels differ. |
-| `--diff-dir DIR` | Writes `<scene>.diff.png` for each picture with a differing pixel: those pixels red, the rest light gray. The folder is made if missing, and may not be one of the two compared. A picture left by an earlier run of a scene that now matches is removed. |
+| `--diff-dir DIR` | Writes `<scene>.diff.png` for each picture with a differing pixel: those pixels red, the rest light gray. The folder is made if missing, and may not be one of the two compared. Before comparing, a `<scene>.diff.png` left by an earlier run is removed for every scene in either folder, so one that is still there is from this run. |
 
-With neither limit given, no pixel may differ. With both, both must hold.
+With neither limit given, no pixel may differ. With both, both must hold. `compare X X`, or two names for one folder (a
+link), is exit 2: a folder always matches itself.
 
 Decisions about pictures:
 
@@ -85,9 +86,11 @@ list of different texts, in any order), a `key` (text, not empty: a stable ident
 in reading order). `version` is 1. Nothing else is allowed: an unknown field, a wrong type, two children with one key,
 trailing text, or nesting deeper than about 60 levels is exit 2.
 
-Children are matched by `key`, or by position among the siblings without a key. Each difference is reported with the
+Children are matched by `key`, or by position among the siblings without a key. The order of the matched children,
+with a key and without together, is the reading order a screen reader follows, and a different order is a difference,
+reported at the parent. A child without a key that moves is seen as a change of the children it passes. Each difference is reported with the
 path of its node, such as `/window[settings]/button[save]: name "Save" -> (none)`: a changed role, a changed or lost
-name, a state lost or gained, a child missing or added, or keyed children in another order. Names are printed
+name, a state lost or gained, a child missing or added, or children in another order. Names are printed
 escaped (control and text-direction characters as `\u{..}`), and at most 50 differences of one file are listed.
 
 ### `accept --goldens <dir> --actual <dir> <scene>...`
