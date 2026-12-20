@@ -15,7 +15,7 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "deny"
 skip = [
-    { crate = "miniz_oxide@0.8.9", reason = "png 0.18 uses it directly and through flate2, which wants 0.9; png picks both" },
+    { crate = "miniz_oxide@0.8.9", reason = "png 0.18 uses it directly and through its zlib crate, which wants 0.9; png picks both" },
 ]
 
 [sources]

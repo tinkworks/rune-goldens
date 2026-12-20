@@ -117,7 +117,7 @@ Intel Xeon @ 2.20GHz with 4 cores, Linux 6.1, rustc 1.100.1 (one thread; scenes 
 | `scripts/bench.sh 10 1920 1080` (10 scenes, 5 differ) | 825 to 865 ms |
 | `scripts/bench.sh 20 1920 1080` (20 scenes, 10 differ) | 1569 to 1657 ms |
 
-The time is decoding the PNGs, and encoding the picture of each difference.
+The time is decoding the PNG files, and encoding the picture of each difference.
 
 ## Build
 
