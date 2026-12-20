@@ -35,3 +35,22 @@ until you find the one that broke it, then fix forward:
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ```
+
+## Map
+
+- `src/main.rs`: the command line. It must never exit with 0 without having done something.
+- `tests/cli.rs`: runs the built binary.
+- `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
+
+## Next
+
+From tinkworks/mek#464, in this order:
+
+1. Compare two folders of pictures: a tolerance per pixel, a count of differing pixels, and a picture of the difference.
+   No pictures, or a missing golden, is exit code 2, never a pass.
+2. Compare accessibility trees by structure: roles, names, states and keys.
+3. `accept <scene>...`: rewrite the goldens of the scenes named, and only those.
+4. Draw: run an app's capture program once and spread its scenes over processes, with a pinned software renderer and
+   fixed fonts. Record both beside the goldens.
+5. Draw only the scenes a change reaches, from a map recorded on main. Check it against a full run.
+6. Measure on mek's app, then `goldens()` in mek, then releases.
