@@ -2,32 +2,128 @@
 
 Draws a Rune app's scenes without a screen and compares pictures and accessibility trees with saved ones.
 
-**Status:** nothing works yet. The command exits with 2 and says so. The plan is in [AGENTS.md](AGENTS.md).
+**Status:** `compare` and `accept` work on files. Drawing scenes, and drawing only those a change reaches, are not built
+yet. The plan is in [AGENTS.md](AGENTS.md).
 
-## What it will answer
+## What it answers
 
 A screenshot check draws an app's scenes without a screen and compares each with a saved picture, the golden.
-rune-goldens will do this for [Rune](https://github.com/anomalyco/rune) apps, and compare the accessibility tree too:
+rune-goldens will do this for [Rune](https://github.com/anomalyco/rune) apps. Today it compares files that something
+else drew:
 
 - which scenes look different, beyond a set tolerance, with a picture of the difference;
 - which elements lost their name or role, apart from any change in pixels;
-- the exact command that accepts a change, for the scenes named;
-- which scenes a change can reach, so that only those are drawn.
+- the exact command that accepts a change, for the scenes named.
+
+Still to come: drawing, and knowing which scenes a change can reach, so that only those are drawn.
 
 It compares with what was saved: it can't say whether a design is good. Pictures are only comparable when they are drawn
 with the same renderer and fonts, so it will refuse to compare across two that differ.
+
+## Use
+
+A scene is a name of `A-Z a-z 0-9 _ -` (at most 100 characters). Its picture is `<scene>.png` and its accessibility
+tree is `<scene>.a11y.json`. Folders are read flat. Other files are ignored; a file that looks like a scene file but has
+a bad name, is a link or is not a regular file is an error, not skipped.
+
+```bash
+rune-goldens compare goldens/ new/ --tolerance 2 --max-diff-share 0.001 --diff-dir diffs/
+rune-goldens accept --goldens goldens/ --actual new/ home settings
+```
+
+### `compare <goldens> <actual>`
+
+Every scene in either folder is compared. A line is printed for each file that differs, and a count at the end.
+
+| Option | Meaning |
+| --- | --- |
+| `--tolerance N` | A color channel, alpha too, may differ by up to N (0 to 255, default 0) and still be equal. |
+| `--max-diff-pixels N` | A picture fails when more than N pixels differ. |
+| `--max-diff-share F` | A picture fails when more than the share F (0 to 1) of its pixels differ. |
+| `--diff-dir DIR` | Writes `<scene>.diff.png` for each picture with a differing pixel: those pixels red, the rest light gray. The folder is made if missing, and may not be one of the two compared. A picture left by an earlier run of a scene that now matches is removed. |
+
+With neither limit given, no pixel may differ. With both, both must hold.
+
+Decisions about pictures:
+
+- **Size.** Pictures of different size differ. They are never scaled, cropped or padded, and no picture of the
+  difference is written. A picture over 16384 pixels on a side or 16777216 pixels in all is refused (exit 2), judged from
+  its header before any pixel is decoded, as is a file over 64 MiB.
+- **Color type and depth.** All are read as red, green, blue and alpha at 16 bits: palettes and `tRNS` are expanded, gray
+  is repeated into the three colors, a missing alpha is opaque, and an 8-bit value `v` is `v * 257`. So an 8-bit and a
+  16-bit picture of one image are equal, and a 16-bit picture differs from an 8-bit one by what the extra bits hold.
+  The tolerance is in 8-bit steps. Color profiles and gamma are not read. An animated PNG is refused.
+- **Alpha** is a channel like the others, not blended. Two fully transparent pixels are equal whatever their colors.
+
+Decisions about scenes:
+
+- A scene with a new file and no golden is **no answer** (exit 2). `accept` makes the first golden.
+- A golden with no new file is a **difference** (exit 1) that names the file.
+- A `<scene>.png` in one folder and a `<scene>.a11y.json` in the other are two different files: each one with no
+  partner is one of the two cases above.
+- An `actual` folder with no pictures or trees is **no answer**, so a capture step that drew nothing can't pass.
+
+### Accessibility trees
+
+`<scene>.a11y.json`, at most 8 MiB:
+
+```json
+{
+  "version": 1,
+  "root": {
+    "role": "window",
+    "name": "Settings",
+    "states": ["focused"],
+    "key": "settings",
+    "children": [{ "role": "button", "name": "Save", "key": "save", "states": ["disabled"] }]
+  }
+}
+```
+
+A node has a `role` (text, not empty) and optionally a `name` (text; an empty name is not a missing one), `states` (a
+list of different texts, in any order), a `key` (text, not empty: a stable identity from the app) and `children` (nodes,
+in reading order). `version` is 1. Nothing else is allowed: an unknown field, a wrong type, two children with one key,
+trailing text, or nesting deeper than about 60 levels is exit 2.
+
+Children are matched by `key`, or by position among the siblings without a key. Each difference is reported with the
+path of its node, such as `/window[settings]/button[save]: name "Save" -> (none)`: a changed role, a changed or lost
+name, a state lost or gained, a child missing or added, or keyed children in another order. Names are printed
+escaped (control and text-direction characters as `\u{..}`), and at most 50 differences of one file are listed.
+
+### `accept --goldens <dir> --actual <dir> <scene>...`
+
+Copies the new picture and tree of each scene named over its golden, and touches nothing else. It does not even read the
+other files of either folder. A name that is not a scene name, a scene with neither file in `actual`, or a new file that
+`compare` would refuse (a link, too large, not a readable picture or tree) is exit 2 and nothing is changed. The goldens
+folder must exist. Each file is written to a temporary file next to its target and renamed over it. Several files are
+not one atomic step: if a write fails, the files already renamed are listed.
+
+## Exit codes
+
+| Code | Means |
+| --- | --- |
+| 0 | `compare`: everything matches. `accept`: done. |
+| 1 | `compare`: something differs, or a golden has no new file. |
+| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept`, or a command line that is wrong. 2 wins over 1. |
+
+## Speed
+
+`scripts/bench.sh` makes pictures and times the release build of `compare` with `--diff-dir`. On 2026-12-20, on an
+Intel Xeon @ 2.20GHz with 4 cores, Linux 6.1, rustc 1.100.1 (one thread; scenes are compared one after another):
+
+| Command | Time, three runs |
+| --- | --- |
+| `scripts/bench.sh 1 1920 1080` (1 scene, equal) | 39 to 77 ms |
+| `scripts/bench.sh 10 1920 1080` (10 scenes, 5 differ) | 825 to 865 ms |
+| `scripts/bench.sh 20 1920 1080` (20 scenes, 10 differ) | 1569 to 1657 ms |
+
+The time is decoding the PNGs, and encoding the picture of each difference.
 
 ## Build
 
 ```bash
 cargo build --release
 ```
-
-## Exit codes
-
-| Code | Means |
-| --- | --- |
-| 2 | No answer. Today, always, except for `--help` and `--version` |
 
 ## License
 

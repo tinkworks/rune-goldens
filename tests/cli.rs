@@ -1,17 +1,343 @@
 //! Runs the built binary the way CI does.
 
-use std::process::Command;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A fresh, empty folder under the target's temporary folder.
+fn dir(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli").join(name);
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn run(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rune-goldens")).args(args.iter().map(AsRef::as_ref)).output().expect("run rune-goldens")
+}
+
+fn code(out: &Output) -> i32 {
+    out.status.code().expect("exit code")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn png_bytes(width: u32, height: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(color);
+    encoder.set_depth(depth);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(data).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+/// A `width` x `height` picture of one color.
+fn flat(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let data: Vec<u8> = (0..width * height).flat_map(|_| rgba).collect();
+    png_bytes(width, height, png::ColorType::Rgba, png::BitDepth::Eight, &data)
+}
+
+fn put(folder: &Path, file: &str, bytes: &[u8]) {
+    fs::write(folder.join(file), bytes).unwrap();
+}
+
+fn tree(name: &str) -> String {
+    format!(r#"{{"version":1,"root":{{"role":"window","children":[{{"role":"button","key":"ok","name":{name}}}]}}}}"#)
+}
 
 #[test]
 fn prints_its_version() {
-    let out = Command::new(env!("CARGO_BIN_EXE_rune-goldens")).arg("--version").output().expect("run rune-goldens");
+    let out = run(&[&"--version"]);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), concat!("rune-goldens ", env!("CARGO_PKG_VERSION")));
+    assert_eq!(stdout(&out).trim(), concat!("rune-goldens ", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]
 fn doing_nothing_is_not_a_pass() {
-    let out = Command::new(env!("CARGO_BIN_EXE_rune-goldens")).output().expect("run rune-goldens");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was done"));
+    assert_eq!(code(&run(&[])), 2);
+    assert_eq!(code(&run(&[&"compare"])), 2);
+    assert_eq!(code(&run(&[&"accept", &"--goldens", &"x", &"--actual", &"y"])), 2);
+}
+
+#[test]
+fn equal_pictures_match() {
+    let (g, a) = (dir("equal_g"), dir("equal_a"));
+    put(&g, "home.png", &flat(8, 8, [1, 2, 3, 255]));
+    put(&a, "home.png", &flat(8, 8, [1, 2, 3, 255]));
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert!(stdout(&out).contains("1 files: 1 match, 0 differ, 0 with no answer"));
+}
+
+#[test]
+fn a_difference_fails_names_the_scene_and_writes_a_picture_of_it() {
+    let (g, a, out_dir) = (dir("diff_g"), dir("diff_a"), dir("diff_out").join("pics"));
+    put(&g, "home.png", &flat(4, 4, [10, 10, 10, 255]));
+    put(&a, "home.png", &flat(4, 4, [10, 10, 40, 255]));
+    put(&g, "same.png", &flat(4, 4, [0, 0, 0, 255]));
+    put(&a, "same.png", &flat(4, 4, [0, 0, 0, 255]));
+    let out = run(&[&"compare", &g, &a, &"--diff-dir", &out_dir]);
+    assert_eq!(code(&out), 1);
+    let text = stdout(&out);
+    assert!(text.contains("home.png: 16 of 16 pixels differ"), "{text}");
+    assert!(text.contains("accept --goldens"), "{text}");
+    assert!(!text.contains("same.png"), "{text}");
+    let image = png::Decoder::new(std::io::Cursor::new(fs::read(out_dir.join("home.diff.png")).unwrap()));
+    let mut reader = image.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    assert_eq!(&buf[..4], &[255, 0, 0, 255]);
+    assert!(!out_dir.join("same.diff.png").exists());
+}
+
+#[test]
+fn tolerance_and_limits_let_small_differences_pass() {
+    let (g, a) = (dir("tol_g"), dir("tol_a"));
+    put(&g, "s.png", &flat(10, 10, [10, 10, 10, 255]));
+    let mut data: Vec<u8> = (0..100).flat_map(|_| [10, 10, 10, 255]).collect();
+    data[0] = 14;
+    data[4] = 14;
+    put(&a, "s.png", &png_bytes(10, 10, png::ColorType::Rgba, png::BitDepth::Eight, &data));
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 1);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--tolerance", &"4"])), 0);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--tolerance", &"3"])), 1);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-pixels", &"2"])), 0);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-pixels", &"1"])), 1);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-share", &"0.02"])), 0);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-share", &"0.019"])), 1);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-share", &"2"])), 2);
+}
+
+#[test]
+fn pictures_of_different_size_differ_and_are_not_scaled() {
+    let (g, a) = (dir("size_g"), dir("size_a"));
+    put(&g, "s.png", &flat(4, 4, [0, 0, 0, 255]));
+    put(&a, "s.png", &flat(4, 5, [0, 0, 0, 255]));
+    let out = run(&[&"compare", &g, &a, &"--max-diff-share", &"1"]);
+    assert_eq!(code(&out), 1);
+    assert!(stdout(&out).contains("size 4 x 4 -> 4 x 5"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_missing_golden_is_no_answer_and_a_golden_without_a_new_picture_fails() {
+    let (g, a) = (dir("miss_g"), dir("miss_a"));
+    put(&g, "old.png", &flat(2, 2, [0; 4]));
+    put(&g, "both.png", &flat(2, 2, [0; 4]));
+    put(&a, "both.png", &flat(2, 2, [0; 4]));
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 1);
+    assert!(stdout(&out).contains("old.png: the golden has no new picture"), "{}", stdout(&out));
+    put(&a, "new.png", &flat(2, 2, [0; 4]));
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 2, "no answer wins over a difference");
+    assert!(stdout(&out).contains("new.png: no golden"), "{}", stdout(&out));
+}
+
+#[test]
+fn no_pictures_or_a_missing_folder_is_no_answer() {
+    let (g, a) = (dir("none_g"), dir("none_a"));
+    put(&g, "old.png", &flat(2, 2, [0; 4]));
+    fs::write(a.join("readme.txt"), "not a picture").unwrap();
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
+    assert_eq!(code(&run(&[&"compare", &g, &g.join("nope")])), 2);
+    assert_eq!(code(&run(&[&"compare", &g.join("nope"), &a])), 2);
+}
+
+#[test]
+fn hostile_pictures_are_refused() {
+    let (g, a) = (dir("bad_g"), dir("bad_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", b"not a png at all");
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
+    // Claims 60000 x 60000 and holds nothing.
+    let mut bytes = png_bytes(1, 1, png::ColorType::Rgba, png::BitDepth::Eight, &[0; 4]);
+    bytes[16..20].copy_from_slice(&60000u32.to_be_bytes());
+    bytes[20..24].copy_from_slice(&60000u32.to_be_bytes());
+    put(&a, "s.png", &bytes);
+    let started = std::time::Instant::now();
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert!(started.elapsed().as_secs() < 5);
+    // A truncated picture.
+    let whole = flat(8, 8, [1; 4]);
+    put(&a, "s.png", &whole[..whole.len() - 20]);
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
+}
+
+#[test]
+fn unsafe_names_and_links_are_refused() {
+    let (g, a) = (dir("link_g"), dir("link_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "a b.png", &flat(2, 2, [0; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
+    fs::remove_file(a.join("a b.png")).unwrap();
+    let outside = dir("link_outside");
+    put(&outside, "secret.png", &flat(2, 2, [0; 4]));
+    fs::remove_file(a.join("s.png")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.join("secret.png"), a.join("s.png")).unwrap();
+        let out = run(&[&"compare", &g, &a]);
+        assert_eq!(code(&out), 2);
+        assert!(stdout(&out).contains("link"), "{}", stdout(&out));
+        let out = run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"s"]);
+        assert_eq!(code(&out), 2);
+    }
+}
+
+#[test]
+fn the_folder_for_differences_may_not_be_a_folder_compared() {
+    let (g, a) = (dir("same_g"), dir("same_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [9; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &g])), 2);
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &a])), 2);
+    assert_eq!(fs::read_dir(&g).unwrap().count(), 1);
+}
+
+#[test]
+fn trees_are_compared_by_structure_and_reported_by_path() {
+    let (g, a) = (dir("tree_g"), dir("tree_a"));
+    put(&g, "s.a11y.json", tree(r#""Save""#).as_bytes());
+    put(&a, "s.a11y.json", tree(r#""Save""#).as_bytes());
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
+    put(&a, "s.a11y.json", tree("null").as_bytes());
+    let out = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&out), 1);
+    assert!(stdout(&out).contains("/window/button[ok]: name \"Save\" -> (none)"), "{}", stdout(&out));
+    // A hostile name is shown escaped.
+    put(&a, "s.a11y.json", tree(r#""\u001b[2J\u202e""#).as_bytes());
+    let text = stdout(&run(&[&"compare", &g, &a]));
+    assert!(!text.contains('\u{1b}') && !text.contains('\u{202e}'), "{text:?}");
+    assert!(text.contains("\\u{1b}"), "{text}");
+}
+
+#[test]
+fn broken_trees_and_unknown_fields_are_no_answer() {
+    let (g, a) = (dir("badtree_g"), dir("badtree_a"));
+    put(&g, "s.a11y.json", tree(r#""x""#).as_bytes());
+    for bad in ["{", "", r#"{"version":1,"root":{"role":"w","shade":"red"}}"#, r#"{"version":9,"root":{"role":"w"}}"#] {
+        put(&a, "s.a11y.json", bad.as_bytes());
+        assert_eq!(code(&run(&[&"compare", &g, &a])), 2, "{bad}");
+    }
+}
+
+#[test]
+fn accept_rewrites_exactly_the_scenes_named() {
+    let (g, a) = (dir("acc_g"), dir("acc_a"));
+    for scene in ["one", "two", "three"] {
+        put(&g, &format!("{scene}.png"), &flat(2, 2, [0; 4]));
+        put(&a, &format!("{scene}.png"), &flat(2, 2, [200; 4]));
+    }
+    put(&g, "two.a11y.json", tree(r#""old""#).as_bytes());
+    put(&a, "two.a11y.json", tree(r#""new""#).as_bytes());
+    let before = fs::read(g.join("three.png")).unwrap();
+    let out = run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"one", &"two"]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(fs::read(g.join("one.png")).unwrap(), fs::read(a.join("one.png")).unwrap());
+    assert_eq!(fs::read(g.join("two.png")).unwrap(), fs::read(a.join("two.png")).unwrap());
+    assert_eq!(fs::read(g.join("two.a11y.json")).unwrap(), fs::read(a.join("two.a11y.json")).unwrap());
+    assert_eq!(fs::read(g.join("three.png")).unwrap(), before);
+    assert!(stdout(&out).contains("3 files accepted"));
+    let mut names: Vec<_> = fs::read_dir(&g).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["one.png", "three.png", "two.a11y.json", "two.png"], "no temporary file is left");
+}
+
+#[test]
+fn accept_with_an_unknown_name_changes_nothing() {
+    let (g, a) = (dir("unk_g"), dir("unk_a"));
+    put(&g, "one.png", &flat(2, 2, [0; 4]));
+    put(&a, "one.png", &flat(2, 2, [200; 4]));
+    let before = fs::read(g.join("one.png")).unwrap();
+    for names in [&["one", "ghost"][..], &["one", "../x"], &["one", "a b"], &["one", ""]] {
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"accept", &"--goldens", &g, &"--actual", &a];
+        args.extend(names.iter().map(|n| n as &dyn AsRef<std::ffi::OsStr>));
+        let out = run(&args);
+        assert_eq!(code(&out), 2, "{names:?}");
+        assert_eq!(fs::read(g.join("one.png")).unwrap(), before, "{names:?}");
+    }
+    // A broken new file is not made a golden, and a missing goldens folder is not made.
+    put(&a, "bad.png", b"junk");
+    assert_eq!(code(&run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"bad"])), 2);
+    assert!(!g.join("bad.png").exists());
+    assert_eq!(code(&run(&[&"accept", &"--goldens", &g.join("nope"), &"--actual", &a, &"one"])), 2);
+}
+
+#[test]
+fn accept_can_make_a_first_golden() {
+    let (g, a) = (dir("first_g"), dir("first_a"));
+    put(&a, "new.png", &flat(2, 2, [5; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
+    assert_eq!(code(&run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"new"])), 0);
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
+}
+
+/// A seeded generator, enough for properties.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from(self.0 % u64::from(n)).unwrap()
+    }
+
+    fn picture(&mut self) -> Vec<u8> {
+        let (width, height) = (1 + self.below(12), 1 + self.below(12));
+        let data: Vec<u8> = (0..width * height * 4).map(|_| u8::try_from(self.below(256)).unwrap()).collect();
+        png_bytes(width, height, png::ColorType::Rgba, png::BitDepth::Eight, &data)
+    }
+}
+
+#[test]
+fn a_folder_compared_with_a_copy_never_differs() {
+    let mut rng = Rng(7);
+    let (g, a) = (dir("self_g"), dir("self_a"));
+    for round in 0..10 {
+        let bytes = rng.picture();
+        put(&g, &format!("s{round}.png"), &bytes);
+        put(&a, &format!("s{round}.png"), &bytes);
+    }
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
+}
+
+#[test]
+fn comparing_either_way_round_gives_the_same_answer() {
+    let mut rng = Rng(99);
+    let (g, a) = (dir("sym_g"), dir("sym_a"));
+    for round in 0..25 {
+        put(&g, "s.png", &rng.picture());
+        // Same size half of the time, so that both the size path and the pixel path run.
+        let bytes = if round % 2 == 0 { flat(2, 2, [1, 2, 3, 4]) } else { rng.picture() };
+        put(&a, "s.png", &bytes);
+        let tolerance = rng.below(256).to_string();
+        let forward = run(&[&"compare", &g, &a, &"--tolerance", &tolerance]);
+        let backward = run(&[&"compare", &a, &g, &"--tolerance", &tolerance]);
+        assert_eq!(code(&forward), code(&backward), "round {round}");
+    }
+}
+
+#[test]
+fn accepting_then_comparing_passes() {
+    let mut rng = Rng(2024);
+    for round in 0..15 {
+        let (g, a) = (dir(&format!("prop_g{round}")), dir(&format!("prop_a{round}")));
+        let scenes = 1 + rng.below(3);
+        for scene in 0..scenes {
+            put(&g, &format!("s{scene}.png"), &rng.picture());
+            put(&a, &format!("s{scene}.png"), &rng.picture());
+        }
+        let names: Vec<String> = (0..scenes).map(|s| format!("s{s}")).collect();
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"accept", &"--goldens", &g, &"--actual", &a];
+        args.extend(names.iter().map(|n| n as &dyn AsRef<std::ffi::OsStr>));
+        assert_eq!(code(&run(&args)), 0);
+        assert_eq!(code(&run(&[&"compare", &g, &a])), 0, "round {round}");
+    }
 }
