@@ -39,17 +39,17 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ## Map
 
 - `src/main.rs`: the command line. It must never exit with 0 without having done something.
+- `src/scene.rs`: scene names, listing a folder and reading a file within bounds, escaping output, atomic writes.
+- `src/picture.rs`: PNG decoding within limits and the pixel comparison. `src/tree.rs`: the tree format and its comparison.
+- `src/compare.rs`, `src/accept.rs`: the two commands. Exit codes are in the README, in one table.
+- `scripts/bench.sh`: times `compare` on made pictures; the README's numbers come from it.
 - `tests/cli.rs`: runs the built binary.
 - `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
 
 ## Next
 
-From tinkworks/mek#464, in this order:
+From tinkworks/mek#464, in this order. Steps 1 to 3 are done: `compare` (pictures and trees) and `accept`, on files.
 
-1. Compare two folders of pictures: a tolerance per pixel, a count of differing pixels, and a picture of the difference.
-   No pictures, or a missing golden, is exit code 2, never a pass.
-2. Compare accessibility trees by structure: roles, names, states and keys.
-3. `accept <scene>...`: rewrite the goldens of the scenes named, and only those.
 4. Draw: run an app's capture program once and spread its scenes over processes, with a pinned software renderer and
    fixed fonts. Record both beside the goldens.
 5. Draw only the scenes a change reaches, from a map recorded on main. Check it against a full run.
