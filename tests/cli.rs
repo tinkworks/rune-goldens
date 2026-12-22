@@ -158,10 +158,10 @@ fn hostile_pictures_are_refused() {
     bytes[16..20].copy_from_slice(&60000u32.to_be_bytes());
     bytes[20..24].copy_from_slice(&60000u32.to_be_bytes());
     put(&a, "s.png", &bytes);
-    let started = std::time::Instant::now();
     let out = run(&[&"compare", &g, &a]);
     assert_eq!(code(&out), 2, "{}", stdout(&out));
-    assert!(started.elapsed().as_secs() < 5);
+    // Refused for its size, before anything is decoded: the decoder would name the header's checksum, now wrong.
+    assert!(stdout(&out).contains("claims 60000 x 60000 pixels"), "{}", stdout(&out));
     // A truncated picture.
     let whole = flat(8, 8, [1; 4]);
     put(&a, "s.png", &whole[..whole.len() - 20]);

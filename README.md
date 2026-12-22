@@ -114,7 +114,8 @@ not one atomic step: if a write fails, the files already renamed are listed.
 Scenes are compared on up to 4 threads, fewer on a machine with fewer cores, and the output is written in the order of
 the scenes whichever finishes first. A scene in work holds at most its two files (64 MiB each), two decoded pictures of
 16777216 pixels at 16 bits a channel (128 MiB each), and a picture of the difference (64 MiB) with its encoding; the
-files are let go before the difference is made. So the cap of 4 also caps the memory.
+files are let go before the difference is made. So the cap of 4 also caps the memory for pictures. A tree scene holds
+its two files (8 MiB each), their trees and all their differences, each with its path, of which only 50 are printed.
 
 A picture whose two files are the same bytes, the usual case of a scene that didn't change, is read once and not
 compared. It is still read to its end, so a broken, cut-off, animated or oversized file is no answer (exit 2), as it

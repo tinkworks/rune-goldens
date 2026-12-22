@@ -38,7 +38,7 @@ for d in ("golden", "actual"):
     os.mkdir(os.path.join(root, d))
 for i in range(scenes):
     png(os.path.join(root, "golden", f"scene{i}.png"), i, False)
-    # Scene i changes when the count of changed scenes steps up at it: with half of them changed, the odd ones.
+    # Scene i changes when the count of changed scenes steps up at it: with half of an even number changed, the odd ones.
     png(os.path.join(root, "actual", f"scene{i}.png"), i, i * changed // scenes != (i + 1) * changed // scenes)
 PY
 

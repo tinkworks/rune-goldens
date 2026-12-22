@@ -449,13 +449,18 @@ mod tests {
         let item = Item { scene: "s".to_owned(), kind: Kind::Picture };
         let options = Options { tolerance: 0, max_pixels: None, max_share: None, diff_dir: None };
         let mut rng = Rng(0xD1FF_5EED);
-        let (mut matched, mut refused) = (0, 0);
+        let (mut matched, mut refused, mut same_length_differs) = (0, 0, 0);
         for _ in 0..400 {
             let good = random_png(&mut rng);
             for (damage, bytes) in damaged(&mut rng, &good) {
                 let short = pictures(&item, bytes.clone(), bytes.clone(), &options);
-                let full = decoded_pictures(&item, bytes.clone(), bytes, &options);
+                let full = decoded_pictures(&item, bytes.clone(), bytes.clone(), &options);
                 assert_eq!(short, full, "{damage}");
+                // Against the whole file, a damaged one must not be taken for equal, even at the same length.
+                let same_length = bytes.len() == good.len();
+                let mixed = pictures(&item, good.clone(), bytes.clone(), &options);
+                assert_eq!(mixed, decoded_pictures(&item, good.clone(), bytes, &options), "whole and {damage}");
+                same_length_differs += usize::from(same_length && matches!(mixed, Status::Differs(_)));
                 if matches!(damage, "cut short" | "wrong checksum" | "animated" | "oversized" | "no end") {
                     assert!(matches!(short, Status::NoAnswer(_)), "{damage}: {short:?}");
                 }
@@ -468,5 +473,6 @@ mod tests {
         }
         // Both answers were seen often, including for files whose checksums were made right after a change.
         assert!(matched > 400 && refused > 400 * 5, "{matched} matched, {refused} refused");
+        assert!(same_length_differs > 20, "{same_length_differs} differ at the same length");
     }
 }
