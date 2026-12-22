@@ -392,3 +392,65 @@ fn trees_with_children_in_another_order_differ() {
     assert_eq!(code(&out), 1, "{}", stdout(&out));
     assert!(stdout(&out).contains("/w: children are in another order"), "{}", stdout(&out));
 }
+
+#[test]
+fn the_same_damaged_file_on_both_sides_is_no_answer() {
+    let whole = flat(8, 8, [1, 2, 3, 255]);
+    let mut wrong_sum = whole.clone();
+    let at = wrong_sum.len() - 13; // the checksum of the chunk before IEND
+    wrong_sum[at] ^= 1;
+    for (name, bytes) in [("cut", &whole[..whole.len() - 20]), ("sum", &wrong_sum[..])] {
+        let (g, a) = (dir(&format!("damaged_g_{name}")), dir(&format!("damaged_a_{name}")));
+        put(&g, "s.png", bytes);
+        put(&a, "s.png", bytes);
+        let out = run(&[&"compare", &g, &a]);
+        assert_eq!(code(&out), 2, "{name}: {}", stdout(&out));
+        assert!(stdout(&out).contains("golden not a readable PNG"), "{name}: {}", stdout(&out));
+    }
+}
+
+#[test]
+fn many_scenes_are_reported_in_order_every_time() {
+    let (g, a) = (dir("many_g"), dir("many_a"));
+    let broken = &flat(3, 3, [5; 4])[..40];
+    for i in 0..40 {
+        let scene = format!("s{i:02}");
+        match i % 5 {
+            0 => {
+                put(&g, &format!("{scene}.png"), &flat(4, 4, [1, 2, 3, 255]));
+                put(&a, &format!("{scene}.png"), &flat(4, 4, [1, 2, 3, 255]));
+            }
+            1 => {
+                put(&g, &format!("{scene}.png"), &flat(4, 4, [1, 2, 3, 255]));
+                put(&a, &format!("{scene}.png"), &flat(4, 4, [9, 2, 3, 255]));
+            }
+            2 => {
+                put(&g, &format!("{scene}.png"), broken);
+                put(&a, &format!("{scene}.png"), broken);
+            }
+            3 => {
+                put(&g, &format!("{scene}.a11y.json"), tree(r#""Save""#).as_bytes());
+                put(&a, &format!("{scene}.a11y.json"), tree(r#""Store""#).as_bytes());
+            }
+            _ => put(&a, &format!("{scene}.png"), &flat(2, 2, [0; 4])),
+        }
+    }
+    let first = run(&[&"compare", &g, &a]);
+    assert_eq!(code(&first), 2);
+    let text = stdout(&first);
+    // The first line of each file that differs or has no answer names it.
+    let named: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("differs").or_else(|| l.strip_prefix("no answer")))
+        .filter_map(|rest| rest.trim_start().split_once(": ").map(|(file, _)| file))
+        .collect();
+    let mut sorted = named.clone();
+    sorted.sort_unstable();
+    assert_eq!(named, sorted, "{text}");
+    assert_eq!(named.len(), 32, "{text}");
+    assert!(text.ends_with("40 files: 8 match, 16 differ, 16 with no answer\n"), "{text}");
+    for _ in 0..5 {
+        let again = run(&[&"compare", &g, &a]);
+        assert_eq!((code(&again), stdout(&again)), (2, text.clone()));
+    }
+}

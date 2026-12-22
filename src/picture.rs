@@ -16,7 +16,7 @@
 
 use std::io::Cursor;
 
-use png::{BitDepth, ColorType, Decoder, Limits, Transformations};
+use png::{BitDepth, ColorType, Decoder, Limits, Reader, Transformations};
 
 /// The longest side of a picture.
 pub(crate) const MAX_SIDE: u32 = 16384;
@@ -73,8 +73,17 @@ impl Picture {
     }
 }
 
-/// Decodes a PNG, refusing anything over the limits above before it allocates for pixels.
-pub(crate) fn decode(bytes: &[u8]) -> Result<Picture, String> {
+/// A decoder past the header, with what `decode` needs to know about its output.
+struct Opened<'a> {
+    reader: Reader<Cursor<&'a [u8]>>,
+    samples: usize,
+    sixteen: bool,
+    /// The bytes of the whole decoded picture.
+    size: usize,
+}
+
+/// Reads a PNG's header and refuses anything over the limits above, before anything is allocated for pixels.
+fn open(bytes: &[u8]) -> Result<Opened<'_>, String> {
     // The size is read from the file's first chunk, before the decoder is built.
     if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) && &bytes[12..16] == b"IHDR" {
         let side = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
@@ -83,7 +92,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Picture, String> {
     let limits = Limits { bytes: (1 << 24) * 8 + (16 << 20) };
     let mut decoder = Decoder::new_with_limits(Cursor::new(bytes), limits);
     decoder.set_transformations(Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(|e| format!("not a readable PNG: {e}"))?;
+    let reader = decoder.read_info().map_err(|e| format!("not a readable PNG: {e}"))?;
     let (width, height) = reader.info().size();
     check_size(width, height)?;
     if reader.info().animation_control.is_some() {
@@ -103,11 +112,27 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Picture, String> {
         _ => return Err("has a bit depth that was not expanded".to_owned()),
     };
     let size = reader.output_buffer_size().ok_or("is too large to read")?;
+    Ok(Opened { reader, samples, sixteen, size })
+}
+
+/// Decodes a PNG, refusing anything over the limits above before it allocates for pixels.
+pub(crate) fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    let Opened { mut reader, samples, sixteen, size } = open(bytes)?;
+    let (width, height) = reader.info().size();
     let mut data = vec![0; size];
     let info = reader.next_frame(&mut data).map_err(|e| format!("not a readable PNG: {e}"))?;
     reader.finish().map_err(|e| format!("not a readable PNG: {e}"))?;
     data.truncate(info.buffer_size());
     Ok(Picture { width, height, samples, sixteen, data })
+}
+
+/// What `decode` would say of a file, without keeping its pixels: the same decoder reads it to its end, one row at
+/// a time into one row's memory. Only the decoder knows whether a file is whole: its compressed data, the filter of
+/// every row and the amount of data can be wrong in a file whose every chunk checksum is right.
+pub(crate) fn check(bytes: &[u8]) -> Result<(), String> {
+    let mut reader = open(bytes)?.reader;
+    while reader.next_row().map_err(|e| format!("not a readable PNG: {e}"))?.is_some() {}
+    reader.finish().map_err(|e| format!("not a readable PNG: {e}"))
 }
 
 fn check_size(width: u32, height: u32) -> Result<(), String> {
@@ -304,7 +329,7 @@ pub(crate) mod tests {
         assert!(err.contains("60000 x 60000"), "{err}");
     }
 
-    fn png_crc(data: &[u8]) -> u32 {
+    pub(crate) fn png_crc(data: &[u8]) -> u32 {
         let mut crc = !0u32;
         for &b in data {
             crc ^= u32::from(b);

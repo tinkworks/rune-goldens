@@ -136,11 +136,26 @@ fn node(path: &str, golden: &Node, actual: &Node, out: &mut Vec<Difference>) {
 }
 
 /// How a child is matched: by its key, or by its position among the siblings without a key.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Hash)]
 enum Id<'a> {
     Key(&'a str),
     Position(usize),
 }
+
+impl PartialEq for Id<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        // The tests count the comparisons, the steps of matching children.
+        #[cfg(test)]
+        tests::COMPARISONS.with(|c| c.set(c.get() + 1));
+        match (self, other) {
+            (Id::Key(a), Id::Key(b)) => a == b,
+            (Id::Position(a), Id::Position(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Id<'_> {}
 
 /// The children of a node with the way each is matched, in reading order.
 fn identified(n: &Node) -> Vec<(Id<'_>, &Node)> {
@@ -272,13 +287,25 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// How often two children's ids were compared on this thread.
+        pub(super) static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     #[test]
     fn many_keyed_children_compare_in_linear_time() {
-        let list = |n: usize| (0..n).map(|i| format!(r#"{{"role":"r","key":"k{i}"}}"#)).collect::<Vec<_>>().join(",");
-        let t = tree(&format!(r#"{{"role":"w","children":[{}]}}"#, list(50_000)));
-        let start = std::time::Instant::now();
-        assert_eq!(compare(&t, &t), Vec::new());
-        assert!(start.elapsed().as_secs() < 1);
+        // Counted, not timed, so that a loaded machine can't fail it.
+        let comparisons = |n: usize| {
+            let list = (0..n).map(|i| format!(r#"{{"role":"r","key":"k{i}"}}"#)).collect::<Vec<_>>().join(",");
+            let t = tree(&format!(r#"{{"role":"w","children":[{list}]}}"#));
+            COMPARISONS.with(|c| c.set(0));
+            assert_eq!(compare(&t, &t), Vec::new());
+            COMPARISONS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (comparisons(1_000), comparisons(10_000));
+        assert!(small >= 1_000, "every child is matched: {small}");
+        assert!(large <= 10 * 10_000, "{large} comparisons for 10000 children");
+        assert!(large <= 11 * small, "10 times the children, {small} -> {large} comparisons");
     }
 
     #[test]

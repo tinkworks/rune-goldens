@@ -4,10 +4,15 @@
 //! a scene with no golden, a file that can't be read or is refused, an empty `actual` folder, or an output that
 //! can't be written. It wins over 1, because a check that couldn't look at everything has not found only differences.
 //! A golden that has no new file is a difference (1) and names the file.
+//!
+//! Scenes are compared on several threads, at most `MAX_IN_WORK` at once, and the text is written afterwards in the
+//! order of the scenes, so it doesn't depend on which finished first.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::picture::{self, Picture};
 use crate::scene::{self, Item, Kind, Unusable, escape};
@@ -41,6 +46,7 @@ impl Options {
 }
 
 /// What was found for one file.
+#[derive(Debug, PartialEq, Eq)]
 enum Status {
     Match(Option<String>),
     Differs(Vec<String>),
@@ -105,13 +111,16 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
     let (mut matched, mut differ, mut unanswered) = (0usize, 0usize, 0usize);
     let mut text = String::new();
     let mut to_accept = BTreeSet::new();
-    for item in items {
-        let status = match (golden_items.get(item), actual_items.get(item)) {
-            (Some(g), Some(a)) => pair(item, g, a, options),
-            (Some(_), None) => Status::Differs(vec![format!("the golden has no new {}", noun(item.kind))]),
-            (None, Some(_)) => Status::NoAnswer(vec![format!("no golden for this new {}", noun(item.kind))]),
-            (None, None) => continue,
-        };
+    let items: Vec<&Item> = items.into_iter().collect();
+    let statuses = in_parallel(&items, workers(), |item| match (golden_items.get(*item), actual_items.get(*item)) {
+        (Some(g), Some(a)) => Some(pair(item, g, a, options)),
+        (Some(_), None) => Some(Status::Differs(vec![format!("the golden has no new {}", noun(item.kind))])),
+        (None, Some(_)) => Some(Status::NoAnswer(vec![format!("no golden for this new {}", noun(item.kind))])),
+        (None, None) => None,
+    });
+    // The text is written here, in the order of the scenes, whichever finished first.
+    for (item, status) in items.into_iter().zip(statuses) {
+        let Some(status) = status else { continue };
         let (word, lines) = match status {
             Status::Match(note) => {
                 matched += 1;
@@ -155,6 +164,40 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
     Outcome { code, text }
 }
 
+/// The most scenes in work at once, whatever the number of cores. A picture scene in work holds at most its two files
+/// of 64 MiB and two decoded pictures of 128 MiB (16777216 pixels at 16 bits a channel); the files are let go before
+/// the picture of the difference, 64 MiB, and its encoding are made.
+const MAX_IN_WORK: usize = 4;
+
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_IN_WORK)
+}
+
+/// `f` of every item, in the order of `items`, worked on by up to `workers` threads, this one among them. A thread
+/// takes the next item nobody has taken, so no more than `workers` items are in work at once, and puts what it found
+/// in that item's place.
+fn in_parallel<T: Sync, R: Send + Sync>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let found: Vec<OnceLock<R>> = items.iter().map(|_| OnceLock::new()).collect();
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else { return };
+            // Each place is set once: no two threads take the same item.
+            let _ = found[i].set(f(item));
+        }
+    };
+    // A panic in a thread is a panic here once the others are done.
+    std::thread::scope(|scope| {
+        for _ in 1..workers.min(items.len()) {
+            // A thread that can't be started leaves its share to the others; this one always works.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, work);
+        }
+        work();
+    });
+    found.into_iter().map(|r| r.into_inner().expect("every item was taken")).collect()
+}
+
 fn noun(kind: Kind) -> &'static str {
     match kind {
         Kind::Picture => "picture",
@@ -169,17 +212,32 @@ fn pair(item: &Item, golden: &Path, actual: &Path, options: &Options) -> Status 
         (g, a) => return Status::NoAnswer([g.err(), a.err()].into_iter().flatten().collect()),
     };
     match item.kind {
-        Kind::Picture => pictures(item, &g, &a, options),
+        Kind::Picture => pictures(item, g, a, options),
         Kind::Tree => trees(&g, &a),
     }
 }
 
-fn pictures(item: &Item, golden: &[u8], actual: &[u8], options: &Options) -> Status {
+/// Two files of the same bytes, the usual case of a scene that didn't change, are read once and not compared: a
+/// picture never differs from itself. The one file is still read to its end, as `decode` would, so that a broken,
+/// animated or oversized file gets the same "no answer" as on the full path.
+fn pictures(item: &Item, golden: Vec<u8>, actual: Vec<u8>, options: &Options) -> Status {
+    if golden == actual {
+        return match picture::check(&golden) {
+            Ok(()) => Status::Match(None),
+            Err(e) => Status::NoAnswer(vec![format!("golden {e}"), format!("new picture {e}")]),
+        };
+    }
+    decoded_pictures(item, golden, actual, options)
+}
+
+fn decoded_pictures(item: &Item, golden: Vec<u8>, actual: Vec<u8>, options: &Options) -> Status {
     let decoded = |side: &str, bytes: &[u8]| picture::decode(bytes).map_err(|e| format!("{side} {e}"));
-    let (g, a): (Picture, Picture) = match (decoded("golden", golden), decoded("new picture", actual)) {
+    let (g, a): (Picture, Picture) = match (decoded("golden", &golden), decoded("new picture", &actual)) {
         (Ok(g), Ok(a)) => (g, a),
         (g, a) => return Status::NoAnswer([g.err(), a.err()].into_iter().flatten().collect()),
     };
+    // The files are not needed any more: a scene in work holds at most its two pictures and a difference.
+    drop((golden, actual));
     if g.size() != a.size() {
         return Status::Differs(vec![format!(
             "size {} x {} -> {} x {}; pictures of different size are never scaled",
@@ -232,4 +290,183 @@ fn trees(golden: &[u8], actual: &[u8]) -> Status {
         lines.push(format!("and {} more", diffs.len() - MAX_SHOWN));
     }
     Status::Differs(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use png::{BitDepth, ColorType};
+
+    use super::*;
+    use crate::picture::tests::{Rng, png_crc};
+
+    #[test]
+    fn work_in_parallel_comes_back_in_order_and_each_item_once() {
+        for count in [0, 1, 2, 7, 100] {
+            for workers in [1, 2, 4, 8] {
+                let items: Vec<usize> = (0..count).collect();
+                let calls = AtomicUsize::new(0);
+                let out = in_parallel(&items, workers, |i| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    i * 2
+                });
+                assert_eq!(out, items.iter().map(|i| i * 2).collect::<Vec<_>>(), "{count} items, {workers} workers");
+                assert_eq!(calls.into_inner(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn work_in_parallel_runs_all_workers_at_once_and_never_more() {
+        let workers = 4;
+        // Each of the first four items waits for the other three: this ends only when four threads run together.
+        let together = Barrier::new(workers);
+        let (in_work, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..50).collect();
+        in_parallel(&items, workers, |&i| {
+            let now = in_work.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            if i < workers {
+                together.wait();
+            }
+            in_work.fetch_sub(1, Ordering::SeqCst);
+        });
+        assert_eq!(most.into_inner(), workers);
+    }
+
+    /// A PNG of a random size, color type and depth, with random pixels, and sometimes a palette and `tRNS`.
+    fn random_png(rng: &mut Rng) -> Vec<u8> {
+        const KINDS: [(ColorType, BitDepth, u32); 14] = [
+            (ColorType::Grayscale, BitDepth::One, 1),
+            (ColorType::Grayscale, BitDepth::Two, 1),
+            (ColorType::Grayscale, BitDepth::Four, 1),
+            (ColorType::Grayscale, BitDepth::Eight, 1),
+            (ColorType::Grayscale, BitDepth::Sixteen, 1),
+            (ColorType::GrayscaleAlpha, BitDepth::Eight, 2),
+            (ColorType::GrayscaleAlpha, BitDepth::Sixteen, 2),
+            (ColorType::Rgb, BitDepth::Eight, 3),
+            (ColorType::Rgb, BitDepth::Sixteen, 3),
+            (ColorType::Rgba, BitDepth::Eight, 4),
+            (ColorType::Rgba, BitDepth::Sixteen, 4),
+            (ColorType::Indexed, BitDepth::Two, 1),
+            (ColorType::Indexed, BitDepth::Four, 1),
+            (ColorType::Indexed, BitDepth::Eight, 1),
+        ];
+        let (color, depth, samples) = KINDS[rng.below(14) as usize];
+        let (width, height) = (1 + rng.below(24), 1 + rng.below(24));
+        let row = (width * samples * depth as u32).div_ceil(8);
+        let data: Vec<u8> = (0..row * height).map(|_| u8::try_from(rng.below(256)).unwrap()).collect();
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if color == ColorType::Indexed {
+            encoder.set_palette((0..256 * 3).map(|_| u8::try_from(rng.below(256)).unwrap()).collect::<Vec<_>>());
+            if rng.below(2) == 0 {
+                encoder.set_trns((0..=rng.below(255)).map(|_| u8::try_from(rng.below(256)).unwrap()).collect::<Vec<_>>());
+            }
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    type Chunk = ([u8; 4], Vec<u8>);
+
+    /// The chunks of a whole PNG, after its signature.
+    fn chunks(png: &[u8]) -> Vec<Chunk> {
+        let mut out = Vec::new();
+        let mut at = 8;
+        while at < png.len() {
+            let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            out.push((png[at + 4..at + 8].try_into().unwrap(), png[at + 8..at + 8 + len].to_vec()));
+            at += 12 + len;
+        }
+        out
+    }
+
+    /// A PNG of these chunks, every checksum right.
+    fn assemble(chunks: &[Chunk]) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        for (kind, data) in chunks {
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&png_crc(&body).to_be_bytes());
+        }
+        out
+    }
+
+    /// Damaged copies of a whole PNG, each with the name of its damage.
+    fn damaged(rng: &mut Rng, good: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        let parts = chunks(good);
+        let len = u32::try_from(good.len()).unwrap();
+        let mut flipped = good.to_vec();
+        flipped[rng.below(len) as usize] ^= 1 << rng.below(8);
+        // A changed byte of the compressed data or another chunk, whose checksum is made right again.
+        let mut rewritten = parts.clone();
+        let with_data: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].1.is_empty()).collect();
+        let chunk = &mut rewritten[with_data[rng.below(u32::try_from(with_data.len()).unwrap()) as usize]].1;
+        let at = rng.below(u32::try_from(chunk.len()).unwrap()) as usize;
+        chunk[at] ^= 1 << rng.below(8);
+        let mut wrong_sum = good.to_vec();
+        let last = wrong_sum.len() - 1;
+        wrong_sum[last - 12 - rng.below(4) as usize] ^= 1; // a byte of the checksum of the chunk before IEND
+        let mut animated = parts.clone();
+        animated.insert(1, (*b"acTL", [1u32.to_be_bytes(), 0u32.to_be_bytes()].concat()));
+        let mut oversized = parts.clone();
+        let side = if rng.below(2) == 0 { 16385 } else { 4097 };
+        oversized[0].1[..8].copy_from_slice(&[side, 4097u32].map(u32::to_be_bytes).concat());
+        let mut endless = parts.clone();
+        endless.pop();
+        let mut idat_split = parts.clone();
+        if let Some(i) = idat_split.iter().position(|(kind, data)| kind == b"IDAT" && data.len() > 1) {
+            let half = idat_split[i].1.len() / 2;
+            let rest = idat_split[i].1.split_off(half);
+            idat_split.insert(i + 1, (*b"IDAT", rest));
+        }
+        let mut trailing = good.to_vec();
+        trailing.extend((0..=rng.below(20)).map(|_| u8::try_from(rng.below(256)).unwrap()));
+        vec![
+            ("whole", good.to_vec()),
+            ("cut short", good[..rng.below(len) as usize].to_vec()),
+            ("one bit flipped", flipped),
+            ("changed with a right checksum", assemble(&rewritten)),
+            ("wrong checksum", wrong_sum),
+            ("animated", assemble(&animated)),
+            ("oversized", assemble(&oversized)),
+            ("no end", assemble(&endless)),
+            ("data in two chunks", assemble(&idat_split)),
+            ("bytes after the end", trailing),
+        ]
+    }
+
+    #[test]
+    fn equal_files_get_the_answer_of_the_full_comparison() {
+        let item = Item { scene: "s".to_owned(), kind: Kind::Picture };
+        let options = Options { tolerance: 0, max_pixels: None, max_share: None, diff_dir: None };
+        let mut rng = Rng(0xD1FF_5EED);
+        let (mut matched, mut refused) = (0, 0);
+        for _ in 0..400 {
+            let good = random_png(&mut rng);
+            for (damage, bytes) in damaged(&mut rng, &good) {
+                let short = pictures(&item, bytes.clone(), bytes.clone(), &options);
+                let full = decoded_pictures(&item, bytes.clone(), bytes, &options);
+                assert_eq!(short, full, "{damage}");
+                if matches!(damage, "cut short" | "wrong checksum" | "animated" | "oversized" | "no end") {
+                    assert!(matches!(short, Status::NoAnswer(_)), "{damage}: {short:?}");
+                }
+                if damage == "whole" {
+                    assert_eq!(short, Status::Match(None));
+                }
+                matched += usize::from(short == Status::Match(None));
+                refused += usize::from(matches!(short, Status::NoAnswer(_)));
+            }
+        }
+        // Both answers were seen often, including for files whose checksums were made right after a change.
+        assert!(matched > 400 && refused > 400 * 5, "{matched} matched, {refused} refused");
+    }
 }
