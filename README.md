@@ -111,14 +111,26 @@ not one atomic step: if a write fails, the files already renamed are listed.
 
 ## Speed
 
-`scripts/bench.sh` makes pictures and times the release build of `compare` with `--diff-dir`. On 2026-12-20, on an
-Intel Xeon @ 2.20GHz with 4 cores, Linux 6.1, rustc 1.100.1 (one thread; scenes are compared one after another):
+Scenes are compared on up to 4 threads, fewer on a machine with fewer cores, and the output is written in the order of
+the scenes whichever finishes first. A scene in work holds at most its two files (64 MiB each), two decoded pictures of
+16777216 pixels at 16 bits a channel (128 MiB each), and a picture of the difference (64 MiB) with its encoding; the
+files are let go before the difference is made. So the cap of 4 also caps the memory for pictures. A tree scene holds
+its two files (8 MiB each), their trees and all their differences, each with its path, of which only 50 are printed.
+
+A picture whose two files are the same bytes, the usual case of a scene that didn't change, is read once and not
+compared. It is still read to its end, so a broken, cut-off, animated or oversized file is no answer (exit 2), as it
+would be if the two files differed.
+
+`scripts/bench.sh [SCENES] [WIDTH] [HEIGHT] [CHANGED]` makes pictures, CHANGED of them different in a few pixels (half by
+default) and the others the same bytes in both folders, and times the release build of `compare` with `--diff-dir`. On
+2026-12-22, on an Intel Xeon @ 2.20GHz with 4 cores, Linux 6.1, rustc 1.100.1:
 
 | Command | Time, three runs |
 | --- | --- |
-| `scripts/bench.sh 1 1920 1080` (1 scene, equal) | 39 to 77 ms |
-| `scripts/bench.sh 10 1920 1080` (10 scenes, 5 differ) | 825 to 865 ms |
-| `scripts/bench.sh 20 1920 1080` (20 scenes, 10 differ) | 1569 to 1657 ms |
+| `scripts/bench.sh 1 1920 1080` (1 scene, equal) | 13 to 25 ms |
+| `scripts/bench.sh 10 1920 1080` (10 scenes, 5 differ) | 272 to 307 ms |
+| `scripts/bench.sh 20 1920 1080` (20 scenes, 10 differ) | 411 to 478 ms |
+| `scripts/bench.sh 20 1920 1080 0` (20 scenes, none differ) | 59 to 95 ms |
 
 The time is decoding the PNG files, and encoding the picture of each difference.
 
