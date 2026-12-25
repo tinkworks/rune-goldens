@@ -113,6 +113,21 @@ fn tolerance_and_limits_let_small_differences_pass() {
 }
 
 #[test]
+fn a_share_that_is_exactly_the_limit_passes() {
+    let (g, a) = (dir("share_g"), dir("share_a"));
+    let picture = |differing: usize| {
+        let data: Vec<u8> = (0..100).flat_map(|i| if i < differing { [200, 10, 10, 255] } else { [10, 10, 10, 255] }).collect();
+        png_bytes(10, 10, png::ColorType::Rgba, png::BitDepth::Eight, &data)
+    };
+    put(&g, "s.png", &picture(0));
+    // 0.29 * 100 is 28.999999999999996 in floating point.
+    put(&a, "s.png", &picture(29));
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-share", &"0.29"])), 0);
+    put(&a, "s.png", &picture(30));
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--max-diff-share", &"0.29"])), 1);
+}
+
+#[test]
 fn pictures_of_different_size_differ_and_are_not_scaled() {
     let (g, a) = (dir("size_g"), dir("size_a"));
     put(&g, "s.png", &flat(4, 4, [0, 0, 0, 255]));
@@ -188,6 +203,24 @@ fn unsafe_names_and_links_are_refused() {
         let out = run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"s"]);
         assert_eq!(code(&out), 2);
     }
+}
+
+#[test]
+fn an_ending_in_capitals_is_refused_not_skipped() {
+    let (g, a) = (dir("capital_g"), dir("capital_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [0; 4]));
+    for name in ["t.PNG", "t.Png", "t.A11Y.JSON", "t.a11y.Json"] {
+        for folder in [&g, &a] {
+            put(folder, name, b"anything");
+            let out = run(&[&"compare", &g, &a]);
+            assert_eq!(code(&out), 2, "{name}: {}", stdout(&out));
+            assert!(stdout(&out).contains(&format!("\"{name}\"")), "{name}: {}", stdout(&out));
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+    }
+    put(&a, "NOTES.JSON", b"another file, ignored");
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
 }
 
 #[test]
@@ -369,6 +402,22 @@ fn a_stale_picture_of_the_difference_is_removed_whatever_happens_to_the_scene() 
     fs::remove_file(a.join("gone.png")).unwrap();
     assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &out_dir])), 1);
     assert!(!out_dir.join("s.diff.png").exists() && !out_dir.join("gone.diff.png").exists());
+}
+
+#[test]
+fn a_stale_picture_of_the_difference_is_removed_when_there_are_no_new_files() {
+    let (g, a, out_dir) = (dir("stale_empty_g"), dir("stale_empty_a"), dir("stale_empty_out"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [9; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &out_dir])), 1);
+    assert!(out_dir.join("s.diff.png").exists());
+    put(&out_dir, "other.diff.png", b"of no scene here");
+    fs::remove_file(a.join("s.png")).unwrap();
+    let out = run(&[&"compare", &g, &a, &"--diff-dir", &out_dir]);
+    assert_eq!(code(&out), 2);
+    assert!(stdout(&out).contains("nothing to compare"), "{}", stdout(&out));
+    assert!(!out_dir.join("s.diff.png").exists());
+    assert!(out_dir.join("other.diff.png").exists(), "only the scenes of the two folders are cleaned");
 }
 
 #[test]
