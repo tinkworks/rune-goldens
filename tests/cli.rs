@@ -504,6 +504,26 @@ fn many_scenes_are_reported_in_order_every_time() {
     }
 }
 
+/// `draw` writes two files for a scene, so the limit is one of scenes: what it draws, `compare` takes.
+#[test]
+fn a_folder_may_hold_both_files_of_10000_scenes() {
+    let (goldens, actual) = (dir("limit_goldens"), dir("limit_actual"));
+    for i in 0..10_000 {
+        put(&goldens, &format!("{i}.png"), b"");
+        put(&goldens, &format!("{i}.a11y.json"), b"");
+    }
+    for folder in [&goldens, &actual] {
+        put(folder, "0.png", &flat(4, 4, [1, 2, 3, 255]));
+    }
+    let ran = run(&[&"compare", &goldens, &actual]);
+    assert_eq!(code(&ran), 1, "all but one have no new file: {}", stdout(&ran).lines().last().unwrap_or_default());
+    put(&goldens, "more.png", b"");
+    let ran = run(&[&"compare", &goldens, &actual]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("holds more than 10000 scenes"), "{}", stdout(&ran));
+    fs::remove_dir_all(&goldens).unwrap();
+}
+
 /// Stands in for a Rune app: a shell script that answers as Rune does. `draw_line` runs when it is asked for a scene,
 /// with $scene, $snap and $tree set; $data is a folder with a picture and a tree to copy.
 #[cfg(unix)]
@@ -587,7 +607,7 @@ fn draw_gives_the_app_only_its_own_environment() {
     fake_app(
         &app,
         r#"["home"]"#,
-        r#"env | sort >"$data/env"; ls -A "$XDG_DATA_DIRS" >"$data/fonts"; cp "$VK_DRIVER_FILES" "$data/used"; good"#,
+        r#"env | sort >"$data/env"; ls -A "$XDG_DATA_DIRS" >"$data/fonts"; cp "$VK_DRIVER_FILES" "$data/used"; cp "$FONTCONFIG_FILE" "$data/conf"; good"#,
     );
     let ran = draw(&app, &out, &[]);
     assert_eq!(code(&ran), 0, "{}", stdout(&ran));
@@ -597,9 +617,32 @@ fn draw_gives_the_app_only_its_own_environment() {
     }
     assert!(!env.contains("LEAKED"), "{env}");
     assert_eq!(fs::read(app.join("fonts")).unwrap(), b"", "the folder fonts are looked for in is empty");
+    let conf = fs::read_to_string(app.join("conf")).unwrap();
+    assert!(conf.contains("<fontconfig></fontconfig>"), "fontconfig is given no folder: {conf}");
     let used: serde_json::Value = serde_json::from_slice(&fs::read(app.join("used")).unwrap()).unwrap();
     let library = fs::canonicalize(app.join("libfake.so")).unwrap();
     assert_eq!(used["ICD"]["library_path"], library.to_str().unwrap(), "the library that was hashed is the one loaded");
+}
+
+/// What one start of the app writes, no other start may find: a picture would depend on which scene came first.
+#[cfg(unix)]
+#[test]
+fn draw_starts_the_app_with_nothing_an_earlier_start_wrote() {
+    let (app, root) = (dir("apart_app"), dir("apart_out"));
+    fake_app(&app, r#"["a","b","c"]"#, "good");
+    // Runs for `--list-scenes` too.
+    let check = r#"#!/bin/sh
+for folder in "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_DATA_DIRS"; do
+  if [ -n "$(ls -A "$folder")" ]; then echo "found something in $folder" >&2; exit 1; fi
+done
+for folder in "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_DATA_DIRS"; do echo 1 >"$folder/saved"; done
+"#;
+    let script = fs::read_to_string(app.join("app")).unwrap().replacen("#!/bin/sh\n", check, 1);
+    fs::write(app.join("app"), script).unwrap();
+    for jobs in ["1", "3"] {
+        let ran = draw(&app, &root.join(jobs), &["--jobs", jobs]);
+        assert_eq!(code(&ran), 0, "{}", stdout(&ran));
+    }
 }
 
 #[cfg(unix)]

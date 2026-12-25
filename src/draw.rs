@@ -4,8 +4,8 @@
 //!   and `--scene S --settle --snap P --tree T` draws one. It is built once at most, asked for its scenes once, and then
 //!   started once per scene, on several processes at a time.
 //! - Every process gets an environment made here and nothing of the caller's: one Vulkan driver, llvmpipe, through a
-//!   manifest that names the library that was hashed; no system fonts; empty home and data folders; one time zone and
-//!   language. A process that says it drew with anything else, or doesn't say, is an error.
+//!   manifest that names the library that was hashed; no system fonts; empty home, temp and data folders of its own; one
+//!   time zone and language. Only compiled shaders pass from one to the next. A process that says it drew with anything else, or doesn't say, is an error.
 //! - All or nothing. The scenes are drawn in a folder next to `out`, which becomes `out` when every one of them is
 //!   there and readable. `out` must be missing or empty, so that no picture of an earlier run is taken for a new one.
 //! - Exit codes: 0 drawn, 2 not, and then `out` is as it was.
@@ -31,6 +31,9 @@ pub(crate) const RECORD: &str = "renderer.json";
 const MAX_LIBRARY_BYTES: u64 = 256 << 20;
 /// The largest file `--tree` writes that is read. It holds every element, not only the accessibility tree.
 const MAX_DUMP_BYTES: u64 = 64 << 20;
+/// For fontconfig, which Rune finds system fonts with: a configuration that names no folder. Without it, it reads the
+/// machine's, whose folders are absolute paths.
+const NO_FONTS: &str = "<?xml version=\"1.0\"?>\n<fontconfig></fontconfig>\n";
 /// The largest driver manifest read.
 const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 
@@ -96,6 +99,44 @@ impl Drop for Work {
     }
 }
 
+/// The folders of one start of the app, all empty: what one start writes, no other finds, or a picture would depend on
+/// which scene was drawn first. They are removed when this is dropped.
+struct Start(PathBuf);
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Start {
+    fn new(work: &Work, name: &str) -> Result<Start, String> {
+        let start = Start(work.starts().join(name));
+        [start.0.clone(), start.home(), start.temp(), start.data(), start.system_data()]
+            .iter()
+            .try_for_each(fs::create_dir)
+            .map_err(|e| format!("can't make its folders: {e}"))?;
+        Ok(start)
+    }
+
+    fn home(&self) -> PathBuf {
+        self.0.join("home")
+    }
+
+    fn temp(&self) -> PathBuf {
+        self.0.join("temp")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.join("data")
+    }
+
+    /// In place of the machine's folders that fonts, dictionaries and Vulkan layers are looked for in.
+    fn system_data(&self) -> PathBuf {
+        self.0.join("system-data")
+    }
+}
+
 impl Work {
     fn new(out: &Path) -> Result<Work, String> {
         let Some(name) = out.file_name() else { return Err(format!("{} is not a name for a new folder", shown(out))) };
@@ -119,9 +160,10 @@ impl Work {
             let work = fs::canonicalize(parent)?.join(hidden);
             fs::create_dir(&work)?;
             let work = Work(work);
-            for dir in [work.scenes(), work.dumps(), work.home(), work.empty()] {
+            for dir in [work.scenes(), work.dumps(), work.starts(), work.shaders()] {
                 fs::create_dir(dir)?;
             }
+            fs::write(work.fonts(), NO_FONTS)?;
             Ok(work)
         };
         make().map_err(|e: std::io::Error| format!("can't make a folder next to {}: {e}", shown(out)))
@@ -136,14 +178,18 @@ impl Work {
         self.0.join("dumps")
     }
 
-    /// The app's home: Mesa and Rune keep compiled shaders here, so the first scene saves the others that time.
-    fn home(&self) -> PathBuf {
-        self.0.join("home")
+    /// Holds the folders of each start of the app.
+    fn starts(&self) -> PathBuf {
+        self.0.join("starts")
     }
 
-    /// In place of the folders fonts and Vulkan layers are looked for in.
-    fn empty(&self) -> PathBuf {
-        self.0.join("empty")
+    /// Mesa keeps compiled shaders here, so the first scene saves the others that time. The one folder they share.
+    fn shaders(&self) -> PathBuf {
+        self.0.join("shaders")
+    }
+
+    fn fonts(&self) -> PathBuf {
+        self.0.join("fonts.conf")
     }
 
     fn driver(&self) -> PathBuf {
@@ -168,7 +214,9 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
         App::Program(path) => fs::canonicalize(path).map_err(|e| one(format!("can't find the app {}: {e}", shown(path))))?,
         App::Build { manifest, bin } => build(manifest, bin.as_deref()).map_err(one)?,
     };
-    let listed = process::run(command(&app, &work).args(["--list-scenes", "--json"]), options.timeout)
+    // A scene's name has no dot, so this one is free.
+    let listed = Start::new(&work, "list.scenes")
+        .and_then(|start| process::run(command(&app, &work, &start).args(["--list-scenes", "--json"]), options.timeout))
         .and_then(|ran| rune::scenes(&ran.stdout))
         .map_err(|e| one(format!("{} --list-scenes: {e}", shown(&app))))?;
     let wanted: BTreeSet<&String> = options.scenes.iter().collect();
@@ -211,7 +259,8 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
 fn draw_one(app: &Path, scene: &str, work: &Work, timeout: Duration) -> Result<String, String> {
     let picture = work.scenes().join(Kind::Picture.file_name(scene));
     let dump = work.dumps().join(format!("{scene}.json"));
-    let mut command = command(app, work);
+    let start = Start::new(work, scene)?;
+    let mut command = command(app, work, &start);
     command.args(["--scene", scene, "--settle", "--snap"]).arg(&picture).arg("--tree").arg(&dump);
     let ran = process::run(&mut command, timeout)?;
     let renderer = rune::renderer(&ran.stderr)?;
@@ -223,19 +272,21 @@ fn draw_one(app: &Path, scene: &str, work: &Work, timeout: Duration) -> Result<S
 }
 
 /// The app with the environment every scene is drawn in, and nothing else in it.
-fn command(app: &Path, work: &Work) -> Command {
+fn command(app: &Path, work: &Work, start: &Start) -> Command {
     let mut command = Command::new(app);
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", work.home())
-        .env("TMPDIR", work.home())
+        .env("HOME", start.home())
+        .env("TMPDIR", start.temp())
         .env("LC_ALL", "C.UTF-8")
         .env("TZ", "UTC")
         // Fonts: off, and no folder to find one in should the app turn them on again.
         .env("RUNE_SYSTEM_FONTS", "off")
-        .env("XDG_DATA_HOME", work.empty())
-        .env("XDG_DATA_DIRS", work.empty())
+        .env("FONTCONFIG_FILE", work.fonts())
+        .env("XDG_DATA_HOME", start.data())
+        .env("XDG_DATA_DIRS", start.system_data())
+        .env("MESA_SHADER_CACHE_DIR", work.shaders())
         // The renderer: one driver, named; Rune fails when it isn't there. No layers of the machine.
         .env("VK_DRIVER_FILES", work.driver())
         .env("VK_LOADER_LAYERS_DISABLE", "~implicit~")

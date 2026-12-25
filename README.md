@@ -22,8 +22,9 @@ with the same renderer and fonts, so it will refuse to compare across two that d
 ## Use
 
 A scene is a name of `A-Z a-z 0-9 _ -` (at most 100 characters). Its picture is `<scene>.png` and its accessibility
-tree is `<scene>.a11y.json`. Folders are read flat. Other files are ignored; a file that looks like a scene file but has
-a bad name or an ending in capitals (`home.PNG`), is a link or is not a regular file is an error, not skipped.
+tree is `<scene>.a11y.json`. Folders are read flat and hold at most 10,000 scenes. Other files are ignored; a file
+that looks like a scene file but has a bad name or an ending in capitals (`home.PNG`), is a link or is not a regular
+file is an error, not skipped.
 
 ```bash
 rune-goldens draw --manifest app/Cargo.toml --out new/
@@ -57,11 +58,13 @@ What makes two drawings comparable:
 
 - **Renderer.** Only llvmpipe can be loaded, from the library whose hash is recorded. Each process must say that it drew
   with it, and all with the same one; a GPU is never used.
-- **Fonts.** Only those in the app: Rune's own and those the app brings. System fonts are off, and the folders they are
-  looked for in are empty. A character that no font of the app has is drawn as a box.
-- **Environment.** The app gets none of the caller's environment variables, an empty home, `TZ=UTC` and
-  `LC_ALL=C.UTF-8`. It keeps the current folder. The clock is not fixed: a scene that shows the time of day differs
-  from run to run unless the app gives it a time.
+- **Fonts.** Only those in the app: Rune's own and those the app brings. System fonts are off, and an app that turns
+  them on again finds none: fontconfig gets a configuration that names no folder. A character that no font of the app
+  has is drawn as a box.
+- **Environment.** The app gets none of the caller's environment variables, `TZ=UTC` and `LC_ALL=C.UTF-8`. Each start
+  of it gets empty home, temp and data folders of its own, so what it saves there while drawing one scene can't change
+  another; only the shaders Mesa compiled are shared. It keeps the current folder. The clock is not fixed: a scene
+  that shows the time of day differs from run to run unless the app gives it a time.
 
 The accessibility tree is Rune's, with the role, name, states and key of each element. A key that several siblings
 share tells none of them apart, so they go without it.
@@ -189,10 +192,10 @@ default) and the others the same bytes in both folders, and times the release bu
 
 The time is decoding the PNG files, and encoding the picture of each difference.
 
-`scripts/draw-fixture.sh` draws the two scenes of a small Rune app (`tests/fixture-app`) and checks that two runs, and
+`scripts/draw-fixture.sh` draws the three scenes of a small Rune app (`tests/fixture-app`) and checks that two runs, and
 one that can't see the machine's fonts, give the same files. On 2026-12-25, on an Intel Xeon @ 2.10GHz with 4 cores,
-Linux 6.18, rustc 1.100.1, drawing them took 1531 ms with the app built. About a second of it is llvmpipe compiling
-shaders: it keeps them for the run, so a later scene takes about a quarter of a second.
+Linux 6.18, rustc 1.100.1, drawing them took 1406 ms with the app built. About a second of it is llvmpipe compiling
+shaders: it keeps them for the run, so a later scene takes about a third of a second.
 
 ## Build
 

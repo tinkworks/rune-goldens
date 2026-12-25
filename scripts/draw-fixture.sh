@@ -2,7 +2,8 @@
 # Draws the scenes of a real Rune app (tests/fixture-app) and checks what `rune-goldens draw` promises:
 #   - two runs give the same files, byte for byte;
 #   - a run that can't see the machine's fonts gives them too;
-#   - the check means something: the same app allowed to read the machine's fonts draws another picture.
+#   - the check means something: the same app allowed to read the machine's fonts draws another picture, and so does its
+#     scene that turns them on itself, although RUNE_SYSTEM_FONTS is off.
 # Linux only. Needs llvmpipe (mesa-vulkan-drivers), DejaVu Serif (fonts-dejavu-core), and root or sudo without a
 # password, to hide the fonts from one run and from nothing else. The first run builds Rune.
 # Usage: scripts/draw-fixture.sh
@@ -41,9 +42,14 @@ if [[ $(id -u) != 0 ]]; then as_root=(sudo -n); fi
 ' hide "$(id -u)" "$(id -g)" "$HOME" "$tool" draw --app "$app" --out "$root/no-fonts"
 diff -r "$root/first" "$root/no-fonts"
 
-env -u RUNE_SYSTEM_FONTS WGPU_ADAPTER_NAME=llvmpipe "$app" --scene on --settle --snap "$root/system.png" 2>/dev/null
-if cmp -s "$root/first/on.png" "$root/system.png"; then
-    echo "the fixture looks the same with the machine's fonts: is DejaVu Serif installed?" >&2
-    exit 1
-fi
+# Without `draw`, the machine's fonts must show.
+control() {
+    env WGPU_ADAPTER_NAME=llvmpipe RUNE_SYSTEM_FONTS="$2" "$app" --scene "$1" --settle --snap "$root/$1.png" 2>/dev/null
+    if cmp -s "$root/first/$1.png" "$root/$1.png"; then
+        echo "scene $1 looks the same with the machine's fonts: is DejaVu Serif installed?" >&2
+        exit 1
+    fi
+}
+control on on
+control system off
 echo "the same files twice, and without the machine's fonts"

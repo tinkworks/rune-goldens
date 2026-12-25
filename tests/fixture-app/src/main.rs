@@ -1,5 +1,6 @@
-//! A small Rune app with two scenes. Its text asks for what only the machine's fonts have, a family by name and
-//! characters that Rune's own fonts lack, so that a drawing that reads a system font looks different.
+//! A small Rune app with three scenes. Its text asks for what only the machine's fonts have, a family by name and
+//! characters that Rune's own fonts lack, so that a drawing that reads a system font looks different. The scene `system` turns those fonts on itself, which wins over
+//! `RUNE_SYSTEM_FONTS=off`.
 
 use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, col, el, text};
@@ -30,7 +31,11 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 
 fn main() {
     rune::run(AppSpec::<State> {
-        scenes: &[("off", |s| s.on = false), ("on", |s| s.on = true)],
+        scenes: &[
+            ("off", |s| s.on = false),
+            ("on", |s| s.on = true),
+            ("system", |_| rune::text::set_system_fonts(true)),
+        ],
         families: ("DejaVu Serif, Inter", "DejaVu Sans Mono"),
         ..AppSpec::new("Fixture", (320.0, 200.0), State::default, view)
     });
