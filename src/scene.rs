@@ -2,8 +2,8 @@
 //!
 //! A scene is a name made of `A-Z a-z 0-9 _ -`, at most 100 characters. Its picture is `<scene>.png` and its
 //! accessibility tree is `<scene>.a11y.json`. Folders are read flat, never recursively. A file that looks like one
-//! of these but has another name, is a link, or is not a regular file is an error: it is never skipped, because
-//! skipping it would let a check pass over something nobody looked at.
+//! of these but has another name or an ending in capitals, is a link, or is not a regular file is an error: it is
+//! never skipped, because skipping it would let a check pass over something nobody looked at.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,6 +34,12 @@ impl Kind {
             Kind::Picture => ".png",
             Kind::Tree => ".a11y.json",
         }
+    }
+
+    /// Whether a file name ends as this kind's do, in small or capital letters.
+    fn is_ending_of(self, file_name: &str) -> bool {
+        let (name, suffix) = (file_name.as_bytes(), self.suffix().as_bytes());
+        name.len().checked_sub(suffix.len()).is_some_and(|at| name[at..].eq_ignore_ascii_case(suffix))
     }
 
     pub(crate) fn max_bytes(self) -> u64 {
@@ -110,12 +116,16 @@ pub(crate) fn list(dir: &Path) -> Result<BTreeMap<Item, PathBuf>, Unusable> {
         let Some(file_name) = file_name.to_str() else {
             // A name that isn't text can't be one of ours unless it ends in one of our suffixes.
             let raw = entry.file_name().to_string_lossy().into_owned();
-            if Kind::ALL.iter().any(|k| raw.ends_with(k.suffix())) {
+            if Kind::ALL.iter().any(|k| k.is_ending_of(&raw)) {
                 return Err(Unusable(format!("\"{}\" in \"{shown}\": the name is not text", escape(&raw))));
             }
             continue;
         };
         let Some((kind, scene)) = Kind::ALL.iter().find_map(|k| file_name.strip_suffix(k.suffix()).map(|s| (*k, s))) else {
+            if let Some(kind) = Kind::ALL.iter().find(|k| k.is_ending_of(file_name)) {
+                let (name, suffix) = (escape(file_name), kind.suffix());
+                return Err(Unusable(format!("\"{name}\" in \"{shown}\": the ending must be {suffix}, in small letters")));
+            }
             continue;
         };
         let item_name = escape(file_name);
