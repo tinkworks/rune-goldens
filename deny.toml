@@ -21,3 +21,5 @@ skip = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# tear (property tests, a dev-dependency only) is published from git, not crates.io.
+allow-git = ["https://github.com/anomalyco/tear"]

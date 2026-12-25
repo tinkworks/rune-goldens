@@ -22,6 +22,9 @@ Draws a Rune app's scenes without a screen and compares pictures and accessibili
 cargo fmt --check && cargo lint && cargo t
 ```
 
+The `props` modules hold property tests ([tear](https://github.com/anomalyco/tear)) with a fixed seed. Search further with
+`PBT_SEED=<n> PBT_MAX_RUNS=50000 cargo test props`; a bug they find gets a named regression test.
+
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
 shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules and
 lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the

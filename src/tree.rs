@@ -26,7 +26,8 @@
 //! child in one tree and not the other is reported as missing or added; matched children are compared by role, name
 //! and states; and the order of the matched children, those with a key and those without together, is the reading
 //! order and must be the same: when it is not, that is reported once, at their parent. Children without a key are
-//! matched by position, so moving one of them shows as a change of the children it passes, not as a move.
+//! matched by position, so moving one of them shows as a change of the children it passes, not as a move. The two roots
+//! are always matched, so a changed key of the root is reported as such.
 //!
 //! A difference is reported by its path: `/window[settings]/button[save]` is the child with key `save` of the root,
 //! whose key is `settings`; `/window/list#1` is the second child without a key, with role `list`. The path uses the
@@ -37,6 +38,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Tree {
     version: u32,
@@ -44,6 +46,7 @@ pub(crate) struct Tree {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Node {
     role: String,
@@ -121,6 +124,10 @@ fn node(path: &str, golden: &Node, actual: &Node, out: &mut Vec<Difference>) {
     let mut push = |what: String| out.push(Difference { path: path.to_owned(), what });
     if golden.role != actual.role {
         push(format!("role \"{}\" -> \"{}\"", crate::scene::escape(&golden.role), crate::scene::escape(&actual.role)));
+    }
+    // Only at the root: children are matched by their keys, or both have none.
+    if golden.key != actual.key {
+        push(format!("key {} -> {}", shown(golden.key.as_ref()), shown(actual.key.as_ref())));
     }
     if golden.name != actual.name {
         push(format!("name {} -> {}", shown(golden.name.as_ref()), shown(actual.name.as_ref())));
@@ -246,6 +253,13 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_or_lost_key_of_the_root_is_a_difference() {
+        assert_eq!(diffs(r#"{"role":"w","key":"a"}"#, r#"{"role":"w","key":"b"}"#), ["/w[a]: key \"a\" -> \"b\""]);
+        assert_eq!(diffs(r#"{"role":"w","key":"a"}"#, r#"{"role":"w"}"#), ["/w[a]: key \"a\" -> (none)"]);
+        assert_eq!(diffs(r#"{"role":"w"}"#, r#"{"role":"w","key":"b"}"#), ["/w: key (none) -> \"b\""]);
+    }
+
+    #[test]
     fn matches_children_by_key_then_by_position() {
         let g = r#"{"role":"w","children":[{"role":"a","key":"1"},{"role":"b","key":"2"},{"role":"c"},{"role":"d"}]}"#;
         let a = r#"{"role":"w","children":[{"role":"b","key":"2"},{"role":"c"},{"role":"x","key":"3"}]}"#;
@@ -341,5 +355,275 @@ mod tests {
         let depth = 5000;
         let text = format!(r#"{{"version":1,"root":{}{}}}"#, r#"{"role":"x","children":["#.repeat(depth), "]}".repeat(depth));
         assert!(parse(text.as_bytes()).is_err());
+    }
+}
+
+/// Properties over made trees and bytes. The seed is fixed, so every run makes the same ones; `PBT_SEED` and
+/// `PBT_MAX_RUNS` search further, and a failure prints the smallest input and a `PBT_REPLAY` line for it.
+#[cfg(test)]
+mod props {
+    use serde_json::{Map, Value, json};
+    use tear_pbt::prelude::*;
+
+    use super::*;
+    use crate::scene::escape;
+
+    const SEED: u64 = 0x5EED;
+    const RUNS: usize = 300;
+    /// Failures are printed, not saved: tests leave nothing in the repository.
+    const NOT_SAVED: &str = "none";
+
+    /// Any text, or one of a few short ones, so that siblings and generations often share it.
+    fn text(min: usize) -> Gen<String> {
+        let few = gens::constant_from(["a", "b", "a[b]", "a#0", "/"].map(str::to_owned));
+        gens::one_of([few, gens::string().min_len(min).max_len(6)])
+    }
+
+    fn node_with(children: Gen<Vec<Node>>) -> Gen<Node> {
+        let states = gens::unique_vec(text(0), 0..=3);
+        gens::tuple((text(1), gens::option(text(0)), states, gens::option(text(1)), children)).map(
+            |(role, name, states, key, mut children)| {
+                // Two children may not share a key: the later one goes without.
+                let mut keys = BTreeSet::new();
+                for child in &mut children {
+                    child.key = child.key.take().filter(|k| keys.insert(k.clone()));
+                }
+                Node { role, name, states, key, children }
+            },
+        )
+    }
+
+    /// Valid trees, up to five levels deep.
+    fn trees() -> Gen<Tree> {
+        let leaf = node_with(gens::constant(()).map(|()| Vec::new()));
+        let below = gens::recursive_with_depth(leaf, 3, |child| node_with(gens::vec(child, 1..=4)));
+        node_with(gens::vec(below, 0..=5)).map(|root| Tree { version: 1, root })
+    }
+
+    fn print_node(n: &Node) -> Value {
+        let mut out = Map::new();
+        out.insert("role".to_owned(), json!(n.role));
+        if let Some(name) = &n.name {
+            out.insert("name".to_owned(), json!(name));
+        }
+        if !n.states.is_empty() {
+            out.insert("states".to_owned(), json!(n.states));
+        }
+        if let Some(key) = &n.key {
+            out.insert("key".to_owned(), json!(key));
+        }
+        if !n.children.is_empty() {
+            out.insert("children".to_owned(), n.children.iter().map(print_node).collect());
+        }
+        Value::Object(out)
+    }
+
+    fn print(t: &Tree) -> String {
+        json!({ "version": t.version, "root": print_node(&t.root) }).to_string()
+    }
+
+    /// The places of all nodes, each as the child to take at every level, in reading order.
+    fn places(n: &Node) -> Vec<Vec<usize>> {
+        let mut out = vec![Vec::new()];
+        for (i, child) in n.children.iter().enumerate() {
+            out.extend(places(child).into_iter().map(|below| [vec![i], below].concat()));
+        }
+        out
+    }
+
+    fn at<'a>(root: &'a Node, place: &[usize]) -> &'a Node {
+        place.iter().fold(root, |n, &i| &n.children[i])
+    }
+
+    fn at_mut<'a>(root: &'a mut Node, place: &[usize]) -> &'a mut Node {
+        place.iter().fold(root, |n, &i| &mut n.children[i])
+    }
+
+    /// The path the format's description gives a place: `role[key]`, or `role#n` for the nth child without a key.
+    fn path(root: &Node, place: &[usize]) -> String {
+        let named = |n: &Node, bare: String| n.key.as_ref().map_or(bare, |k| format!("{}[{}]", escape(&n.role), escape(k)));
+        let mut out = format!("/{}", named(root, escape(&root.role)));
+        for depth in 0..place.len() {
+            let (parent, i) = (at(root, &place[..depth]), place[depth]);
+            let nth = parent.children[..i].iter().filter(|c| c.key.is_none()).count();
+            let child = &parent.children[i];
+            out += &format!("/{}", named(child, format!("{}#{nth}", escape(&child.role))));
+        }
+        out
+    }
+
+    fn difference(path: String, what: impl Into<String>) -> Difference {
+        Difference { path, what: what.into() }
+    }
+
+    /// One of the places that `wanted` accepts; a tree without one is not a case.
+    fn pick(root: &Node, pick: usize, wanted: impl Fn(&[usize]) -> bool) -> Vec<usize> {
+        let mut found = places(root);
+        found.retain(|p| wanted(p));
+        assume!(!found.is_empty());
+        found.swap_remove(pick % found.len())
+    }
+
+    fn picks() -> Gen<usize> {
+        gens::usize_range(0..=999)
+    }
+
+    #[test]
+    fn a_tree_equals_itself_and_parses_back_from_its_print() {
+        property(trees(), |cx, t: Tree| {
+            let printed = print(&t);
+            let back = parse(printed.as_bytes());
+            prop_assert_eq!(back.as_ref(), Ok(&t), "{printed}");
+            prop_assert_eq!(compare(&t, &t), Vec::new());
+            let count = places(&t.root).len();
+            cx.collect(if count > 5 { "over 5 nodes" } else { "small" });
+        })
+        .cover("over 5 nodes", 20.0)
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    #[test]
+    fn a_changed_role_is_reported_once_at_its_path() {
+        property((trees(), picks(), text(1)), |_cx, (golden, n, role): (Tree, usize, String)| {
+            let place = pick(&golden.root, n, |_| true);
+            let mut actual = golden.clone();
+            let old = std::mem::replace(&mut at_mut(&mut actual.root, &place).role, role.clone());
+            assume!(old != role);
+            let what = format!("role \"{}\" -> \"{}\"", escape(&old), escape(&role));
+            prop_assert_eq!(compare(&golden, &actual), [difference(path(&golden.root, &place), what)]);
+        })
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    #[test]
+    fn a_changed_or_lost_name_is_reported_once_at_its_path() {
+        property((trees(), picks(), gens::option(text(0))), |cx, (golden, n, name): (Tree, usize, Option<String>)| {
+            let place = pick(&golden.root, n, |_| true);
+            let mut actual = golden.clone();
+            let old = std::mem::replace(&mut at_mut(&mut actual.root, &place).name, name.clone());
+            assume!(old != name);
+            cx.collect(if name.is_none() { "lost" } else { "changed" });
+            let quoted = |t: Option<String>| t.map_or("(none)".to_owned(), |t| format!("\"{}\"", escape(&t)));
+            let what = format!("name {} -> {}", quoted(old), quoted(name));
+            prop_assert_eq!(compare(&golden, &actual), [difference(path(&golden.root, &place), what)]);
+        })
+        .cover("lost", 5.0)
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    #[test]
+    fn a_state_lost_or_gained_is_reported_once_at_its_path_and_their_order_is_not() {
+        property((trees(), picks(), text(0)), |_cx, (golden, n, state): (Tree, usize, String)| {
+            let place = pick(&golden.root, n, |p| !at(&golden.root, p).states.contains(&state));
+            let mut more = golden.clone();
+            at_mut(&mut more.root, &place).states.push(state.clone());
+            let here = path(&golden.root, &place);
+            let quoted = escape(&state);
+            prop_assert_eq!(compare(&golden, &more), [difference(here.clone(), format!("state \"{quoted}\" gained"))]);
+            prop_assert_eq!(compare(&more, &golden), [difference(here, format!("state \"{quoted}\" lost"))]);
+            let mut turned = more.clone();
+            at_mut(&mut turned.root, &place).states.reverse();
+            prop_assert_eq!(compare(&more, &turned), Vec::new());
+        })
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    /// The root is matched whatever its key, so there the key itself is what changed. A child is matched by its key:
+    /// with another one it is another child, so the old one is missing and the new one added, each once.
+    #[test]
+    fn a_changed_key_is_reported_once_at_its_path() {
+        property((trees(), picks(), text(1)), |cx, (golden, n, key): (Tree, usize, String)| {
+            let place = pick(&golden.root, n, |p| at(&golden.root, p).key.is_some());
+            if let Some((_, parent)) = place.split_last() {
+                assume!(at(&golden.root, parent).children.iter().all(|c| c.key.as_ref() != Some(&key)));
+            }
+            let mut actual = golden.clone();
+            let old = at_mut(&mut actual.root, &place).key.replace(key.clone()).unwrap();
+            assume!(old != key);
+            let before = path(&golden.root, &place);
+            let expected = if place.is_empty() {
+                cx.collect("root");
+                vec![difference(before, format!("key \"{}\" -> \"{}\"", escape(&old), escape(&key)))]
+            } else {
+                cx.collect("child");
+                vec![difference(before, "missing"), difference(path(&actual.root, &place), "added")]
+            };
+            prop_assert_eq!(compare(&golden, &actual), expected);
+        })
+        .cover("root", 5.0)
+        .cover("child", 20.0)
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    /// Only a child with a key can be seen to move: those without are matched by position.
+    #[test]
+    fn a_moved_child_is_reported_once_at_its_parent() {
+        property((trees(), picks(), picks()), |_cx, (golden, n, to): (Tree, usize, usize)| {
+            let place = pick(&golden.root, n, |p| {
+                p.split_last().is_some_and(|(_, parent)| at(&golden.root, parent).children.len() > 1) && at(&golden.root, p).key.is_some()
+            });
+            let (&from, parent) = place.split_last().unwrap();
+            let mut actual = golden.clone();
+            let children = &mut at_mut(&mut actual.root, parent).children;
+            let moved = children.remove(from);
+            // Any index but the one it had.
+            let to = (from + 1 + to % children.len()) % (children.len() + 1);
+            children.insert(to, moved);
+            let expected = [difference(path(&golden.root, parent), "children are in another order")];
+            prop_assert_eq!(compare(&golden, &actual), expected);
+        })
+        .seed(SEED)
+        .runs(RUNS)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    /// An error of `parse` is exit code 2 (`tests/cli.rs`); a panic would fail this.
+    #[test]
+    fn any_bytes_are_an_error_or_a_tree_never_a_panic() {
+        // Pieces of the format in any order, and printed trees with a stretch of bytes replaced: noise alone never
+        // gets past the first byte.
+        let pieces =
+            ["{", "}", "[", "]", ",", ":", "null", "1", "\"\"", "\"a\"", "\"version\":1", "\"root\":", "\"role\":\"a\"", "\"key\":\"a\""];
+        let soup = gens::vec(gens::constant_from(pieces), 0..=24).map(|p| p.concat().into_bytes());
+        let damaged = gens::tuple((trees(), picks(), gens::usize_range(0..=3), gens::bytes_len(0..=3))).map(|(t, from, len, new)| {
+            let mut bytes = print(&t).into_bytes();
+            let from = from % bytes.len();
+            let to = bytes.len().min(from + len);
+            bytes.splice(from..to, new);
+            bytes
+        });
+        property(gens::one_of([gens::bytes(), soup, damaged]), |cx, bytes: Vec<u8>| match parse(&bytes) {
+            Err(e) => {
+                cx.collect("refused");
+                prop_assert!(e.starts_with("not a tree: "), "{e}");
+            }
+            Ok(t) => {
+                cx.collect("a tree");
+                prop_assert_eq!(parse(print(&t).as_bytes()).as_ref(), Ok(&t));
+                prop_assert_eq!(compare(&t, &t), Vec::new());
+            }
+        })
+        .cover("refused", 50.0)
+        .cover("a tree", 1.0)
+        .seed(SEED)
+        .runs(1000)
+        .failure_dir(NOT_SAVED)
+        .check();
     }
 }
