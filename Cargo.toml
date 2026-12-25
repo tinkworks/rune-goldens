@@ -13,6 +13,8 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 png = { version = "0.18", default-features = false }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
+# Names the driver library that drew the pictures (renderer.json).
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # Property tests of what is read from files: generators, shrinking and replay tokens. Not on crates.io:

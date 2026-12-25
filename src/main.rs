@@ -2,13 +2,18 @@
 
 mod accept;
 mod compare;
+mod draw;
 mod picture;
+mod process;
+mod rune;
 mod scene;
 mod tree;
 
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -21,6 +26,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Draws an app's scenes without a screen: `<scene>.png` and `<scene>.a11y.json` for each, and `renderer.json`.
+    ///
+    /// The app is a Rune app built with Rune's `tooling`. Exit code 0: every scene is drawn. 2: none is kept.
+    #[command(group = clap::ArgGroup::new("source").required(true).args(["app", "manifest"]))]
+    Draw {
+        /// The app, built.
+        #[arg(long)]
+        app: Option<PathBuf>,
+        /// The app's Cargo.toml: it is built first, with `cargo build --locked`.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// The program to build, when the package has several.
+        #[arg(long, requires = "manifest")]
+        bin: Option<String>,
+        /// The folder to make. It may exist if it is empty.
+        #[arg(long)]
+        out: PathBuf,
+        /// The Vulkan manifest of llvmpipe, such as `/usr/share/vulkan/icd.d/lvp_icd.json`, the default.
+        #[arg(long)]
+        driver: Option<PathBuf>,
+        /// How many scenes to draw at once. By default as many as the machine has cores.
+        #[arg(long)]
+        jobs: Option<NonZeroUsize>,
+        /// The most seconds one scene may take.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        timeout: u64,
+        /// The scenes to draw. By default all the app lists.
+        scenes: Vec<String>,
+    },
     /// Compares the pictures (`<scene>.png`) and trees (`<scene>.a11y.json`) of two folders.
     ///
     /// Exit code 0: all match. 1: something differs, or a golden has no new file. 2: no answer, for example a scene
@@ -66,6 +100,14 @@ fn share(text: &str) -> Result<f64, String> {
 
 fn main() -> ExitCode {
     let outcome = match Cli::parse().command {
+        Command::Draw { app, manifest, bin, out, driver, jobs, timeout, scenes } => {
+            let app = match (app, manifest) {
+                (Some(program), _) => draw::App::Program(program),
+                (None, manifest) => draw::App::Build { manifest: manifest.unwrap_or_default(), bin },
+            };
+            let jobs = jobs.or_else(|| std::thread::available_parallelism().ok()).map_or(1, NonZeroUsize::get);
+            draw::run(&draw::Options { app, out, driver, jobs, timeout: Duration::from_secs(timeout), scenes })
+        }
         Command::Compare { goldens, actual, tolerance, max_diff_pixels, max_diff_share, diff_dir } => {
             let options = compare::Options { tolerance, max_pixels: max_diff_pixels, max_share: max_diff_share, diff_dir };
             compare::run(&goldens, &actual, &options)

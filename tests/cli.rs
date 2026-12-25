@@ -503,3 +503,226 @@ fn many_scenes_are_reported_in_order_every_time() {
         assert_eq!((code(&again), stdout(&again)), (2, text.clone()));
     }
 }
+
+/// `draw` writes two files for a scene, so the limit is one of scenes: what it draws, `compare` takes.
+#[test]
+fn a_folder_may_hold_both_files_of_10000_scenes() {
+    let (goldens, actual) = (dir("limit_goldens"), dir("limit_actual"));
+    for i in 0..10_000 {
+        put(&goldens, &format!("{i}.png"), b"");
+        put(&goldens, &format!("{i}.a11y.json"), b"");
+    }
+    for folder in [&goldens, &actual] {
+        put(folder, "0.png", &flat(4, 4, [1, 2, 3, 255]));
+    }
+    let ran = run(&[&"compare", &goldens, &actual]);
+    assert_eq!(code(&ran), 1, "all but one have no new file: {}", stdout(&ran).lines().last().unwrap_or_default());
+    put(&goldens, "more.png", b"");
+    let ran = run(&[&"compare", &goldens, &actual]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("holds more than 10000 scenes"), "{}", stdout(&ran));
+    fs::remove_dir_all(&goldens).unwrap();
+}
+
+/// Stands in for a Rune app: a shell script that answers as Rune does. `draw_line` runs when it is asked for a scene,
+/// with $scene, $snap and $tree set; $data is a folder with a picture and a tree to copy.
+#[cfg(unix)]
+fn fake_app(folder: &Path, scenes: &str, draw_line: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    put(folder, "picture", &flat(4, 4, [1, 2, 3, 255]));
+    put(
+        folder,
+        "tree",
+        br#"{"t":0,"accessibility":{"role":"window","bounds":[0,0,4,4],"children":[{"role":"button","key":"ok","name":"OK"}]}}"#,
+    );
+    put(folder, "libfake.so", b"a library");
+    put(folder, "driver.json", br#"{"file_format_version":"1.0.1","ICD":{"library_path":"./libfake.so","api_version":"1.4.0"}}"#);
+    let script = format!(
+        r#"#!/bin/sh
+data='{}'
+echo "$*" >>"$data/log"
+if [ "$1" = --list-scenes ]; then echo '{scenes}'; exit 0; fi
+scene=$2 snap=$5 tree=$7
+gpu() {{ echo 'rune: GPU "llvmpipe (LLVM 20.1.2, 256 bits)" (wgpu; Vulkan, Cpu): WGPU_ADAPTER_NAME' >&2; }}
+good() {{ gpu; cp "$data/picture" "$snap"; cp "$data/tree" "$tree"; }}
+{draw_line}
+"#,
+        folder.display()
+    );
+    let path = folder.join("app");
+    put(folder, "app", script.as_bytes());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn draw(folder: &Path, out: &Path, more: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rune-goldens"));
+    command.arg("draw").arg("--app").arg(folder.join("app")).arg("--driver").arg(folder.join("driver.json"));
+    command.arg("--out").arg(out).args(more).env("LEAKED", "1").output().expect("run rune-goldens")
+}
+
+/// The names in a folder, sorted, hidden ones too.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+#[test]
+fn draw_writes_each_scene_its_tree_and_the_record() {
+    let (app, out) = (dir("draw_app"), dir("draw_out").join("new/pics"));
+    fake_app(&app, r#"["home","settings"]"#, "good");
+    let ran = draw(&app, &out, &[]);
+    assert_eq!(code(&ran), 0, "{}", stdout(&ran));
+    assert!(stdout(&ran).starts_with("2 scenes drawn"), "{}", stdout(&ran));
+    assert_eq!(names(&out), ["home.a11y.json", "home.png", "renderer.json", "settings.a11y.json", "settings.png"]);
+    assert_eq!(names(out.parent().unwrap()), ["pics"], "nothing is left beside it");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(out.join("renderer.json")).unwrap()).unwrap();
+    let want = serde_json::json!({
+        "version": 1,
+        "renderer": {
+            "name": "llvmpipe (LLVM 20.1.2, 256 bits)",
+            // printf 'a library' | sha256sum
+            "library_sha256": "31f109ab38348582abdc9e1c9942f74505c719e98c6d0ab6fbcfdccfd8c9935b",
+        },
+        "fonts": { "system": false },
+    });
+    assert_eq!(record, want);
+    // The program is asked for its scenes once, and started once for each.
+    let log = fs::read_to_string(app.join("log")).unwrap();
+    assert_eq!(log.lines().filter(|l| l.starts_with("--list-scenes")).count(), 1, "{log}");
+    assert_eq!(log.lines().count(), 3, "{log}");
+    // `compare` and `accept` take what was drawn.
+    let goldens = dir("draw_goldens");
+    assert_eq!(code(&run(&[&"accept", &"--goldens", &goldens, &"--actual", &out, &"home", &"settings"])), 0);
+    assert_eq!(code(&run(&[&"compare", &goldens, &out])), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn draw_gives_the_app_only_its_own_environment() {
+    let (app, out) = (dir("env_app"), dir("env_out").join("o"));
+    fake_app(
+        &app,
+        r#"["home"]"#,
+        r#"env | sort >"$data/env"; ls -A "$XDG_DATA_DIRS" >"$data/fonts"; cp "$VK_DRIVER_FILES" "$data/used"; cp "$FONTCONFIG_FILE" "$data/conf"; good"#,
+    );
+    let ran = draw(&app, &out, &[]);
+    assert_eq!(code(&ran), 0, "{}", stdout(&ran));
+    let env = fs::read_to_string(app.join("env")).unwrap();
+    for want in ["RUNE_SYSTEM_FONTS=off", "WGPU_ADAPTER_NAME=llvmpipe", "WGPU_BACKEND=vulkan", "TZ=UTC", "LC_ALL=C.UTF-8"] {
+        assert!(env.lines().any(|l| l == want), "{want} is not in:\n{env}");
+    }
+    assert!(!env.contains("LEAKED"), "{env}");
+    assert_eq!(fs::read(app.join("fonts")).unwrap(), b"", "the folder fonts are looked for in is empty");
+    let conf = fs::read_to_string(app.join("conf")).unwrap();
+    assert!(conf.contains("<fontconfig></fontconfig>"), "fontconfig is given no folder: {conf}");
+    let used: serde_json::Value = serde_json::from_slice(&fs::read(app.join("used")).unwrap()).unwrap();
+    let library = fs::canonicalize(app.join("libfake.so")).unwrap();
+    assert_eq!(used["ICD"]["library_path"], library.to_str().unwrap(), "the library that was hashed is the one loaded");
+}
+
+/// What one start of the app writes, no other start may find: a picture would depend on which scene came first.
+#[cfg(unix)]
+#[test]
+fn draw_starts_the_app_with_nothing_an_earlier_start_wrote() {
+    let (app, root) = (dir("apart_app"), dir("apart_out"));
+    fake_app(&app, r#"["a","b","c"]"#, "good");
+    // Runs for `--list-scenes` too.
+    let check = r#"#!/bin/sh
+for folder in "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_DATA_DIRS"; do
+  if [ -n "$(ls -A "$folder")" ]; then echo "found something in $folder" >&2; exit 1; fi
+done
+for folder in "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_DATA_DIRS"; do echo 1 >"$folder/saved"; done
+"#;
+    let script = fs::read_to_string(app.join("app")).unwrap().replacen("#!/bin/sh\n", check, 1);
+    fs::write(app.join("app"), script).unwrap();
+    for jobs in ["1", "3"] {
+        let ran = draw(&app, &root.join(jobs), &["--jobs", jobs]);
+        assert_eq!(code(&ran), 0, "{}", stdout(&ran));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn draw_can_be_given_scenes() {
+    let (app, root) = (dir("some_app"), dir("some_out"));
+    fake_app(&app, r#"["a","b","c"]"#, "good");
+    assert_eq!(code(&draw(&app, &root.join("o"), &["b"])), 0);
+    assert_eq!(names(&root.join("o")), ["b.a11y.json", "b.png", "renderer.json"]);
+    let ran = draw(&app, &root.join("p"), &["b", "nope"]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("unknown scene \"nope\""), "{}", stdout(&ran));
+    assert_eq!(names(&root), ["o"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn one_scene_that_fails_leaves_nothing() {
+    let cases = [
+        ("exit", "echo 'boom' >&2; exit 3", "boom"),
+        ("silent", r#"cp "$data/picture" "$snap"; cp "$data/tree" "$tree""#, "didn't say which renderer"),
+        ("gpu", r#"echo 'rune: GPU "GeForce" (wgpu; Vulkan, DiscreteGpu): x' >&2; cp "$data/picture" "$snap""#, "other than llvmpipe"),
+        ("nothing", "gpu", "can't read"),
+        ("cut", r#"good; head -c 40 "$data/picture" >"$snap""#, "not a readable PNG"),
+        ("tree", r#"good; echo '{}' >"$tree""#, "no accessibility tree"),
+        ("hang", "exec sleep 30", "didn't end within 1 seconds"),
+        ("quiet", "exec sleep 30 >/dev/null 2>&1", "didn't end within 1 seconds"),
+    ];
+    for (name, line, why) in cases {
+        let (app, root) = (dir(&format!("fail_{name}_app")), dir(&format!("fail_{name}_out")));
+        fake_app(&app, r#"["bad","fine"]"#, &format!("if [ $scene = fine ]; then good; exit 0; fi\n{line}"));
+        // The default time for a scene is long; a second is enough for these, and ends the two that hang.
+        let ran = draw(&app, &root.join("o"), if why.contains("didn't end") { &["--timeout", "1"] } else { &[] });
+        assert_eq!(code(&ran), 2, "{name}");
+        let text = stdout(&ran);
+        assert!(text.contains("scene bad: ") && text.contains(why), "{name}: {text}");
+        assert!(!text.contains("scene fine"), "{name}: {text}");
+        assert_eq!(names(&root), [""; 0], "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scenes_drawn_by_two_renderers_are_refused() {
+    let (app, root) = (dir("two_app"), dir("two_out"));
+    let other =
+        r#"if [ $scene = a ]; then gpu() { echo 'rune: GPU "llvmpipe (LLVM 19.0.0, 256 bits)" (wgpu; Vulkan, Cpu): x' >&2; }; fi; good"#;
+    fake_app(&app, r#"["a","b"]"#, other);
+    let ran = draw(&app, &root.join("o"), &[]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("not all drawn with one renderer"), "{}", stdout(&ran));
+}
+
+#[cfg(unix)]
+#[test]
+fn draw_never_mixes_with_an_earlier_run() {
+    let (app, out) = (dir("again_app"), dir("again_out"));
+    fake_app(&app, r#"["home"]"#, "good");
+    assert_eq!(code(&draw(&app, &out, &[])), 0, "an empty folder is fine");
+    put(&out, "old.png", b"old");
+    let ran = draw(&app, &out, &[]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("not empty"), "{}", stdout(&ran));
+    assert_eq!(fs::read(out.join("old.png")).unwrap(), b"old");
+}
+
+#[cfg(unix)]
+#[test]
+fn draw_without_scenes_a_driver_or_an_app_is_no_answer() {
+    let (app, root) = (dir("none_app"), dir("none_app_out"));
+    fake_app(&app, "[]", "good");
+    let ran = draw(&app, &root.join("o"), &[]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("no scenes"), "{}", stdout(&ran));
+    fake_app(&app, r#"["home"]"#, "good");
+    fs::remove_file(app.join("libfake.so")).unwrap();
+    let ran = draw(&app, &root.join("o"), &[]);
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("can't find the library"), "{}", stdout(&ran));
+    assert_eq!(code(&run(&[&"draw", &"--out", &root.join("o")])), 2, "neither --app nor --manifest");
+    assert_eq!(code(&run(&[&"draw", &"--out", &root.join("o"), &"--app", &"x", &"--manifest", &"y"])), 2);
+    assert_eq!(names(&root), [""; 0]);
+}

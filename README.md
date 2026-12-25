@@ -2,20 +2,19 @@
 
 Draws a Rune app's scenes without a screen and compares pictures and accessibility trees with saved ones.
 
-**Status:** `compare` and `accept` work on files. Drawing scenes, and drawing only those a change reaches, are not built
-yet. The plan is in [AGENTS.md](AGENTS.md).
+**Status:** `draw`, `compare` and `accept` work. Drawing only the scenes a change reaches is not built yet. The plan is
+in [AGENTS.md](AGENTS.md).
 
 ## What it answers
 
 A screenshot check draws an app's scenes without a screen and compares each with a saved picture, the golden.
-rune-goldens will do this for [Rune](https://github.com/anomalyco/rune) apps. Today it compares files that something
-else drew:
+rune-goldens does this for [Rune](https://github.com/anomalyco/rune) apps:
 
 - which scenes look different, beyond a set tolerance, with a picture of the difference;
 - which elements lost their name or role, apart from any change in pixels;
 - the exact command that accepts a change, for the scenes named.
 
-Still to come: drawing, and knowing which scenes a change can reach, so that only those are drawn.
+Still to come: knowing which scenes a change can reach, so that only those are drawn.
 
 It compares with what was saved: it can't say whether a design is good. Pictures are only comparable when they are drawn
 with the same renderer and fonts, so it will refuse to compare across two that differ.
@@ -23,13 +22,71 @@ with the same renderer and fonts, so it will refuse to compare across two that d
 ## Use
 
 A scene is a name of `A-Z a-z 0-9 _ -` (at most 100 characters). Its picture is `<scene>.png` and its accessibility
-tree is `<scene>.a11y.json`. Folders are read flat. Other files are ignored; a file that looks like a scene file but has
-a bad name or an ending in capitals (`home.PNG`), is a link or is not a regular file is an error, not skipped.
+tree is `<scene>.a11y.json`. Folders are read flat and hold at most 10,000 scenes. Other files are ignored; a file
+that looks like a scene file but has a bad name or an ending in capitals (`home.PNG`), is a link or is not a regular
+file is an error, not skipped.
 
 ```bash
+rune-goldens draw --manifest app/Cargo.toml --out new/
 rune-goldens compare goldens/ new/ --tolerance 2 --max-diff-share 0.001 --diff-dir diffs/
 rune-goldens accept --goldens goldens/ --actual new/ home settings
 ```
+
+### `draw --out <dir> (--app <program> | --manifest <Cargo.toml>) [<scene>...]`
+
+Draws the scenes named, or all of them, each in a process of its own and several at a time. Linux only: it needs
+llvmpipe, Mesa's software Vulkan driver (Debian and Ubuntu: `mesa-vulkan-drivers`).
+
+The app is its own capture program: any Rune app with scenes (`AppSpec::scenes`), built with Rune's feature `tooling`,
+which debug builds with Rune's default features have. It is asked for its scenes once (`--list-scenes --json`), then
+started once for each (`--scene S --settle --snap ... --tree ...`).
+
+| Option | Meaning |
+| --- | --- |
+| `--app PROGRAM` | The app, already built. |
+| `--manifest FILE` | The app's `Cargo.toml`. It is built once, with `cargo build --locked` and the toolchain of its folder. |
+| `--bin NAME` | With `--manifest`: the program to build, when the package has several. |
+| `--out DIR` | The folder to make. It must be missing or empty, so that an old picture is never taken for a new one. |
+| `--driver FILE` | The Vulkan manifest of llvmpipe. By default `lvp_icd.json` or `lvp_icd.<arch>.json` in the `vulkan/icd.d` folder of `/etc`, `/usr/local/share` or `/usr/share`. |
+| `--jobs N` | How many scenes are drawn at once. By default as many as the machine has cores. |
+| `--timeout S` | The most seconds one start of the app may take (1 to 3600, default 60). Then it is stopped. |
+
+It is all or nothing: when a scene fails, takes too long, or gives a picture or tree that `compare` would refuse, the
+exit code is 2, each such scene is named and `DIR` is as it was.
+
+What makes two drawings comparable:
+
+- **Renderer.** Only llvmpipe can be loaded, from the library whose hash is recorded. Each process must say that it drew
+  with it, and all with the same one; a GPU is never used.
+- **Fonts.** Only those in the app: Rune's own and those the app brings. System fonts are off, and an app that turns
+  them on again finds none: fontconfig gets a configuration that names no folder. A character that no font of the app
+  has is drawn as a box.
+- **Environment.** The app gets none of the caller's environment variables, `TZ=UTC` and `LC_ALL=C.UTF-8`. Each start
+  of it gets empty home, temp and data folders of its own, so what it saves there while drawing one scene can't change
+  another; only the shaders Mesa compiled are shared. It keeps the current folder. The clock is not fixed: a scene
+  that shows the time of day differs from run to run unless the app gives it a time.
+
+The accessibility tree is Rune's, with the role, name, states and key of each element. A key that several siblings
+share tells none of them apart, so they go without it.
+
+Beside the scenes is `renderer.json`, the record of what drew them:
+
+```json
+{
+  "version": 1,
+  "renderer": {
+    "name": "llvmpipe (LLVM 20.1.2, 256 bits)",
+    "library_sha256": "bd9a708b927aff0b327725af4816c54c53107017e443c72de26e65c310ec67ca"
+  },
+  "fonts": { "system": false }
+}
+```
+
+`version` is 1. `renderer.name` is what the driver calls itself: its LLVM and the width of the vectors it uses on this
+processor. `renderer.library_sha256` is the SHA-256 of the driver's library, which changes with the version of Mesa.
+`fonts.system` says whether the machine's fonts could be read, which is always `false`. The fonts themselves are not
+listed: they are part of the app, so a change of them is a difference to look at. `compare` and `accept` don't read
+this file yet.
 
 ### `compare <goldens> <actual>`
 
@@ -106,9 +163,9 @@ not one atomic step: if a write fails, the files already renamed are listed.
 
 | Code | Means |
 | --- | --- |
-| 0 | `compare`: everything matches. `accept`: done. |
+| 0 | `draw`: every scene is drawn. `compare`: everything matches. `accept`: done. |
 | 1 | `compare`: something differs, or a golden has no new file. |
-| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept`, or a command line that is wrong. 2 wins over 1. |
+| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept` or `draw`, an app that can't be built or has no scenes, a scene that can't be drawn, no llvmpipe, an `--out` that isn't empty, or a command line that is wrong. 2 wins over 1. |
 
 ## Speed
 
@@ -134,6 +191,11 @@ default) and the others the same bytes in both folders, and times the release bu
 | `scripts/bench.sh 20 1920 1080 0` (20 scenes, none differ) | 59 to 95 ms |
 
 The time is decoding the PNG files, and encoding the picture of each difference.
+
+`scripts/draw-fixture.sh` draws the three scenes of a small Rune app (`tests/fixture-app`) and checks that two runs, and
+one that can't see the machine's fonts, give the same files. On 2026-12-25, on an Intel Xeon @ 2.10GHz with 4 cores,
+Linux 6.18, rustc 1.100.1, drawing them took 1406 ms with the app built. About a second of it is llvmpipe compiling
+shaders: it keeps them for the run, so a later scene takes about a third of a second.
 
 ## Build
 

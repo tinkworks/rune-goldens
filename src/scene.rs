@@ -110,6 +110,7 @@ pub(crate) fn list(dir: &Path) -> Result<BTreeMap<Item, PathBuf>, Unusable> {
     let shown = escape(&dir.display().to_string());
     let entries = fs::read_dir(dir).map_err(|e| Unusable(format!("can't read folder \"{shown}\": {e}")))?;
     let mut items = BTreeMap::new();
+    let mut scenes = 0;
     for entry in entries {
         let entry = entry.map_err(|e| Unusable(format!("can't read folder \"{shown}\": {e}")))?;
         let file_name = entry.file_name();
@@ -137,9 +138,13 @@ pub(crate) fn list(dir: &Path) -> Result<BTreeMap<Item, PathBuf>, Unusable> {
             let what = if file_type.is_symlink() { "a link, which is refused" } else { "not a regular file" };
             return Err(Unusable(format!("\"{item_name}\" in \"{shown}\" is {what}")));
         }
+        // A scene has a file of each kind: it counts once, or `draw` could make a folder that is refused here.
+        if !Kind::ALL.iter().any(|k| items.contains_key(&Item { scene: scene.to_owned(), kind: *k })) {
+            scenes += 1;
+        }
         items.insert(Item { scene: scene.to_owned(), kind }, entry.path());
-        if items.len() > MAX_SCENES {
-            return Err(Unusable(format!("\"{shown}\" holds more than {MAX_SCENES} scene files")));
+        if scenes > MAX_SCENES {
+            return Err(Unusable(format!("\"{shown}\" holds more than {MAX_SCENES} scenes")));
         }
     }
     Ok(items)
