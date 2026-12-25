@@ -90,7 +90,8 @@ Children are matched by `key`, or by position among the siblings without a key. 
 with a key and without together, is the reading order a screen reader follows, and a different order is a difference,
 reported at the parent. A child without a key that moves is seen as a change of the children it passes. Each difference is reported with the
 path of its node, such as `/window[settings]/button[save]: name "Save" -> (none)`: a changed role, a changed or lost
-name, a state lost or gained, a child missing or added, or children in another order. Names are printed
+name, a state lost or gained, a child missing or added, children in another order, or a changed key of the root (a
+child with another key is another child: one missing, one added). Names are printed
 escaped (control and text-direction characters as `\u{..}`), and at most 50 differences of one file are listed.
 
 ### `accept --goldens <dir> --actual <dir> <scene>...`
