@@ -23,7 +23,7 @@ with the same renderer and fonts, so it will refuse to compare across two that d
 
 A scene is a name of `A-Z a-z 0-9 _ -` (at most 100 characters). Its picture is `<scene>.png` and its accessibility
 tree is `<scene>.a11y.json`. Folders are read flat. Other files are ignored; a file that looks like a scene file but has
-a bad name, is a link or is not a regular file is an error, not skipped.
+a bad name or an ending in capitals (`home.PNG`), is a link or is not a regular file is an error, not skipped.
 
 ```bash
 rune-goldens draw --manifest app/Cargo.toml --out new/
@@ -94,7 +94,7 @@ Every scene in either folder is compared. A line is printed for each file that d
 | `--tolerance N` | A color channel, alpha too, may differ by up to N (0 to 255, default 0) and still be equal. |
 | `--max-diff-pixels N` | A picture fails when more than N pixels differ. |
 | `--max-diff-share F` | A picture fails when more than the share F (0 to 1) of its pixels differ. |
-| `--diff-dir DIR` | Writes `<scene>.diff.png` for each picture with a differing pixel: those pixels red, the rest light gray. The folder is made if missing, and may not be one of the two compared. Before comparing, a `<scene>.diff.png` left by an earlier run is removed for every scene in either folder, so one that is still there is from this run. |
+| `--diff-dir DIR` | Writes `<scene>.diff.png` for each picture with a differing pixel: those pixels red, the rest light gray. The folder is made if missing, and may not be one of the two compared. Before comparing, a `<scene>.diff.png` left by an earlier run is removed for every scene in either folder, also when `actual` turns out to be empty, so one that is still there is from this run. When either folder can't be listed or holds a file refused for its name, for being a link or for not being a regular file (exit 2), nothing is removed. |
 
 With neither limit given, no pixel may differ. With both, both must hold. `compare X X`, or two names for one folder (a
 link), is exit 2: a folder always matches itself.

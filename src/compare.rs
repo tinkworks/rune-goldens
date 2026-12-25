@@ -41,7 +41,8 @@ impl Options {
         let none = self.max_pixels.is_none() && self.max_share.is_none();
         (none && differing > 0)
             || self.max_pixels.is_some_and(|m| u64::from(differing) > m)
-            || self.max_share.is_some_and(|s| f64::from(differing) > s * f64::from(total))
+            // Divided, not `s * total`: 0.29 * 100 is a little under 29, but 29 / 100 rounds to the same number as "0.29".
+            || self.max_share.is_some_and(|s| f64::from(differing) / f64::from(total) > s)
     }
 }
 
@@ -82,9 +83,6 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
     if same_folder(goldens, actual) {
         return no_answer("the goldens and the new files are one folder; a folder always matches itself".to_owned());
     }
-    if actual_items.is_empty() {
-        return no_answer(format!("no pictures or trees in \"{}\", nothing to compare", escape(&actual.display().to_string())));
-    }
     if let Some(dir) = &options.diff_dir {
         if same_folder(dir, goldens) || same_folder(dir, actual) {
             return no_answer("the folder for pictures of the difference is one of the two being compared".to_owned());
@@ -107,6 +105,10 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
                 _ => {}
             }
         }
+    }
+    // Only now, so that a run with nothing new leaves no old picture of the difference either.
+    if actual_items.is_empty() {
+        return no_answer(format!("no pictures or trees in \"{}\", nothing to compare", escape(&actual.display().to_string())));
     }
     let (mut matched, mut differ, mut unanswered) = (0usize, 0usize, 0usize);
     let mut text = String::new();
@@ -300,6 +302,18 @@ mod tests {
 
     use super::*;
     use crate::picture::tests::{Rng, png_crc};
+
+    #[test]
+    fn a_share_written_as_a_decimal_allows_exactly_that_many_pixels() {
+        for (total, digits) in [(10u32, 1), (100, 2), (1_000, 3), (10_000, 4)] {
+            for allowed in 0..total {
+                let share = format!("0.{allowed:0digits$}");
+                let options = Options { tolerance: 0, max_pixels: None, max_share: Some(share.parse().unwrap()), diff_dir: None };
+                assert!(!options.exceeded(allowed, total), "{allowed} of {total} at {share}");
+                assert!(options.exceeded(allowed + 1, total), "{} of {total} at {share}", allowed + 1);
+            }
+        }
+    }
 
     #[test]
     fn work_in_parallel_comes_back_in_order_and_each_item_once() {
