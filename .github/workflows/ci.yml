@@ -114,6 +114,24 @@ jobs:
           path: ${{ steps.setup.outputs.deps-path }}
           key: ${{ steps.setup.outputs.deps-key }}
 
+  # A real Rune app, drawn twice and once without the machine's fonts. Beside `rust`, because building Rune takes
+  # longer than all of that job.
+  draw:
+    needs: scope
+    if: ${{ !cancelled() && (!inputs.job || inputs.job == 'all') && needs.scope.outputs.only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ inputs.ref }}
+          skip: deps
+      - name: Install llvmpipe and a font to hide
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1 fonts-dejavu-core
+      - run: scripts/draw-fixture.sh
+
   # No compiling: dependencies, written rules, Cargo.lock, unused dependencies, workflows, shell, spelling.
   policy:
     needs: scope
@@ -161,7 +179,7 @@ jobs:
   # The one check to require. On main it also lists the merges this run covers.
   ci:
     if: always()
-    needs: [scope, rust, policy]
+    needs: [scope, rust, draw, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

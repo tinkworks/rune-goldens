@@ -1,0 +1,25 @@
+[package]
+name = "fixture-app"
+description = "A small Rune app whose scenes scripts/draw-fixture.sh draws."
+version = "0.0.0"
+edition = "2024"
+license = "FSL-1.1-ALv2"
+publish = false
+
+# A workspace of its own, with its own lock file: Rune is large, and `cargo t` at the root never builds it.
+[workspace]
+
+[dependencies]
+# The commit tinkworks/mek's app uses. `tooling` is what `rune-goldens draw` runs.
+rune = { git = "https://github.com/anomalyco/rune", rev = "85ff08c8e227c109537c6e6c2aa177ff53583ddd", default-features = false, features = [
+    "a11y-tree",
+    "embedded-fonts",
+    "tooling",
+] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = false
+incremental = false

@@ -176,7 +176,7 @@ fn workers() -> usize {
 /// `f` of every item, in the order of `items`, worked on by up to `workers` threads, this one among them. A thread
 /// takes the next item nobody has taken, so no more than `workers` items are in work at once, and puts what it found
 /// in that item's place.
-fn in_parallel<T: Sync, R: Send + Sync>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn in_parallel<T: Sync, R: Send + Sync>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let found: Vec<OnceLock<R>> = items.iter().map(|_| OnceLock::new()).collect();
     let work = || {
