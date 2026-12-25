@@ -16,6 +16,11 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 # Names the driver library that drew the pictures (renderer.json).
 sha2 = { version = "0.11", default-features = false }
 
+[dev-dependencies]
+# Property tests of what is read from files: generators, shrinking and replay tokens. Not on crates.io:
+# pinned to a commit. The same one as in tinkworks/waaagh.
+tear-pbt = { version = "0.1.0", git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

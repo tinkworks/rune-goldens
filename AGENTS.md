@@ -25,6 +25,9 @@ cargo fmt --check && cargo lint && cargo t
 `scripts/draw-fixture.sh` draws a real Rune app (Linux, `mesa-vulkan-drivers`, `fonts-dejavu-core`, root or sudo; the
 first run builds Rune, about a minute on 4 cores). Run it when `draw` changes; CI always does.
 
+The `props` modules hold property tests ([tear](https://github.com/anomalyco/tear)) with a fixed seed. Search further with
+`PBT_SEED=<n> PBT_MAX_RUNS=50000 cargo test props`; a bug they find gets a named regression test.
+
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
 shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules and
 lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the

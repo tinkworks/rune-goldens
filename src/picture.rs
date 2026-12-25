@@ -360,3 +360,88 @@ pub(crate) mod tests {
         assert!(decode(&encode_rgba8(2, 1, &image).unwrap()).is_ok());
     }
 }
+
+/// Properties over made headers and files. The seed is fixed, so every run makes the same ones; `PBT_SEED` and
+/// `PBT_MAX_RUNS` search further, and a failure prints the smallest input and a `PBT_REPLAY` line for it.
+#[cfg(test)]
+mod props {
+    use tear_pbt::prelude::*;
+
+    use super::tests::{encode, png_crc};
+    use super::*;
+
+    const SEED: u64 = 0x5EED;
+    /// Failures are printed, not saved: tests leave nothing in the repository.
+    const NOT_SAVED: &str = "none";
+
+    /// A file that ends after its header: anything that starts on the pixels has none to read.
+    fn header_only(width: u32, height: u32, color: u8) -> Vec<u8> {
+        let mut chunk = b"IHDR".to_vec();
+        chunk.extend_from_slice(&width.to_be_bytes());
+        chunk.extend_from_slice(&height.to_be_bytes());
+        chunk.extend_from_slice(&[8, color, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&png_crc(&chunk).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn a_header_is_refused_for_its_size_only_when_over_the_limits() {
+        let side = || {
+            gens::one_of([
+                gens::u32_range(1..=MAX_SIDE),
+                gens::u32_range(MAX_SIDE - 1..=MAX_SIDE + 2),
+                gens::u32_range(0..=u32::MAX),
+                gens::constant_from([0, 1, 1023, 1024, 1025, 4095, 4096, 4097]),
+            ])
+        };
+        let color = gens::constant_from([0, 2, 4, 6]);
+        property((side(), side(), color), |cx, (width, height, color): (u32, u32, u8)| {
+            let bytes = header_only(width, height, color);
+            let pixels = u64::from(width) * u64::from(height);
+            let sides = (1..=16384).contains(&width) && (1..=16384).contains(&height);
+            let refused = !sides || pixels > 16_777_216;
+            cx.collect(match (sides, refused) {
+                (false, _) => "a side",
+                (true, true) => "only the pixels",
+                (true, false) => "within",
+            });
+            let claim = format!("claims {width} x {height} pixels");
+            // Without pixels it is an error either way; which one says whether the header was enough.
+            let errors = [decode(&bytes).unwrap_err(), check(&bytes).unwrap_err()];
+            for error in errors {
+                prop_assert_eq!(error.starts_with(&claim), refused, "{error}");
+            }
+        })
+        .cover("a side", 20.0)
+        .cover("only the pixels", 5.0)
+        .cover("within", 10.0)
+        .seed(SEED)
+        .runs(500)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+
+    #[test]
+    fn any_bytes_are_an_error_or_a_picture_and_check_agrees() {
+        let damaged = gens::tuple((gens::bytes_len(16..=16), gens::usize_range(0..=999), gens::bytes_len(0..=3))).map(|(px, at, new)| {
+            let mut bytes = encode(2, 2, ColorType::Rgba, BitDepth::Eight, &px);
+            let at = at % bytes.len();
+            let to = bytes.len().min(at + new.len());
+            bytes.splice(at..to, new);
+            bytes
+        });
+        property(gens::one_of([gens::bytes(), damaged]), |cx, bytes: Vec<u8>| {
+            let (decoded, checked) = (decode(&bytes).map(drop), check(&bytes));
+            cx.collect(if decoded.is_ok() { "a picture" } else { "refused" });
+            prop_assert_eq!(decoded.is_ok(), checked.is_ok(), "{decoded:?} {checked:?}");
+        })
+        .cover("a picture", 5.0)
+        .cover("refused", 50.0)
+        .seed(SEED)
+        .runs(500)
+        .failure_dir(NOT_SAVED)
+        .check();
+    }
+}
