@@ -5,6 +5,7 @@ mod compare;
 mod draw;
 mod picture;
 mod process;
+mod record;
 mod rune;
 mod scene;
 mod tree;
@@ -58,7 +59,8 @@ enum Command {
     /// Compares the pictures (`<scene>.png`) and trees (`<scene>.a11y.json`) of two folders.
     ///
     /// Exit code 0: all match. 1: something differs, or a golden has no new file. 2: no answer, for example a scene
-    /// with no golden, an empty ACTUAL, or a file that can't be read.
+    /// with no golden, an empty ACTUAL, a file that can't be read, or folders drawn with another renderer or fonts, as
+    /// their `renderer.json` says.
     Compare {
         /// The folder of saved pictures and trees.
         goldens: PathBuf,
@@ -79,7 +81,8 @@ enum Command {
     },
     /// Makes the new files of exactly the scenes named the goldens.
     ///
-    /// Exit code 0: accepted. 2: not, and nothing was changed: an unknown scene, or a file that can't be read.
+    /// Exit code 0: accepted. 2: not, and nothing was changed: an unknown scene, a file that can't be read, or new files
+    /// drawn with another renderer or fonts than goldens that would stay.
     Accept {
         /// The folder of saved pictures and trees. It must exist.
         #[arg(long)]

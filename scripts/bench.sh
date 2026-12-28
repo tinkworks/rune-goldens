@@ -36,6 +36,9 @@ def png(path, seed, bump):
 
 for d in ("golden", "actual"):
     os.mkdir(os.path.join(root, d))
+    # `compare` refuses a folder that doesn't say what drew it.
+    with open(os.path.join(root, d, "renderer.json"), "w") as f:
+        f.write('{"version":1,"renderer":{"name":"made","library_sha256":"none"},"fonts":{"system":false}}')
 for i in range(scenes):
     png(os.path.join(root, "golden", f"scene{i}.png"), i, False)
     # Scene i changes when the count of changed scenes steps up at it: with half of an even number changed, the odd ones.

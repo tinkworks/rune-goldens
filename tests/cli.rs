@@ -12,6 +12,17 @@ fn dir(name: &str) -> PathBuf {
     path
 }
 
+/// The record `draw` writes beside the pictures.
+const RECORD: &str =
+    r#"{"version":1,"renderer":{"name":"llvmpipe (LLVM 20.1.2, 256 bits)","library_sha256":"ab"},"fonts":{"system":false}}"#;
+
+/// A fresh folder with nothing but a record.
+fn drawn(name: &str) -> PathBuf {
+    let path = dir(name);
+    put(&path, "renderer.json", RECORD.as_bytes());
+    path
+}
+
 fn run(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rune-goldens")).args(args.iter().map(AsRef::as_ref)).output().expect("run rune-goldens")
 }
@@ -65,7 +76,7 @@ fn doing_nothing_is_not_a_pass() {
 
 #[test]
 fn equal_pictures_match() {
-    let (g, a) = (dir("equal_g"), dir("equal_a"));
+    let (g, a) = (drawn("equal_g"), drawn("equal_a"));
     put(&g, "home.png", &flat(8, 8, [1, 2, 3, 255]));
     put(&a, "home.png", &flat(8, 8, [1, 2, 3, 255]));
     let out = run(&[&"compare", &g, &a]);
@@ -75,7 +86,7 @@ fn equal_pictures_match() {
 
 #[test]
 fn a_difference_fails_names_the_scene_and_writes_a_picture_of_it() {
-    let (g, a, out_dir) = (dir("diff_g"), dir("diff_a"), dir("diff_out").join("pics"));
+    let (g, a, out_dir) = (drawn("diff_g"), drawn("diff_a"), dir("diff_out").join("pics"));
     put(&g, "home.png", &flat(4, 4, [10, 10, 10, 255]));
     put(&a, "home.png", &flat(4, 4, [10, 10, 40, 255]));
     put(&g, "same.png", &flat(4, 4, [0, 0, 0, 255]));
@@ -96,7 +107,7 @@ fn a_difference_fails_names_the_scene_and_writes_a_picture_of_it() {
 
 #[test]
 fn tolerance_and_limits_let_small_differences_pass() {
-    let (g, a) = (dir("tol_g"), dir("tol_a"));
+    let (g, a) = (drawn("tol_g"), drawn("tol_a"));
     put(&g, "s.png", &flat(10, 10, [10, 10, 10, 255]));
     let mut data: Vec<u8> = (0..100).flat_map(|_| [10, 10, 10, 255]).collect();
     data[0] = 14;
@@ -114,7 +125,7 @@ fn tolerance_and_limits_let_small_differences_pass() {
 
 #[test]
 fn a_share_that_is_exactly_the_limit_passes() {
-    let (g, a) = (dir("share_g"), dir("share_a"));
+    let (g, a) = (drawn("share_g"), drawn("share_a"));
     let picture = |differing: usize| {
         let data: Vec<u8> = (0..100).flat_map(|i| if i < differing { [200, 10, 10, 255] } else { [10, 10, 10, 255] }).collect();
         png_bytes(10, 10, png::ColorType::Rgba, png::BitDepth::Eight, &data)
@@ -129,7 +140,7 @@ fn a_share_that_is_exactly_the_limit_passes() {
 
 #[test]
 fn pictures_of_different_size_differ_and_are_not_scaled() {
-    let (g, a) = (dir("size_g"), dir("size_a"));
+    let (g, a) = (drawn("size_g"), drawn("size_a"));
     put(&g, "s.png", &flat(4, 4, [0, 0, 0, 255]));
     put(&a, "s.png", &flat(4, 5, [0, 0, 0, 255]));
     let out = run(&[&"compare", &g, &a, &"--max-diff-share", &"1"]);
@@ -139,7 +150,7 @@ fn pictures_of_different_size_differ_and_are_not_scaled() {
 
 #[test]
 fn a_missing_golden_is_no_answer_and_a_golden_without_a_new_picture_fails() {
-    let (g, a) = (dir("miss_g"), dir("miss_a"));
+    let (g, a) = (drawn("miss_g"), drawn("miss_a"));
     put(&g, "old.png", &flat(2, 2, [0; 4]));
     put(&g, "both.png", &flat(2, 2, [0; 4]));
     put(&a, "both.png", &flat(2, 2, [0; 4]));
@@ -154,7 +165,7 @@ fn a_missing_golden_is_no_answer_and_a_golden_without_a_new_picture_fails() {
 
 #[test]
 fn no_pictures_or_a_missing_folder_is_no_answer() {
-    let (g, a) = (dir("none_g"), dir("none_a"));
+    let (g, a) = (drawn("none_g"), drawn("none_a"));
     put(&g, "old.png", &flat(2, 2, [0; 4]));
     fs::write(a.join("readme.txt"), "not a picture").unwrap();
     assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
@@ -164,7 +175,7 @@ fn no_pictures_or_a_missing_folder_is_no_answer() {
 
 #[test]
 fn hostile_pictures_are_refused() {
-    let (g, a) = (dir("bad_g"), dir("bad_a"));
+    let (g, a) = (drawn("bad_g"), drawn("bad_a"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", b"not a png at all");
     assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
@@ -185,7 +196,7 @@ fn hostile_pictures_are_refused() {
 
 #[test]
 fn unsafe_names_and_links_are_refused() {
-    let (g, a) = (dir("link_g"), dir("link_a"));
+    let (g, a) = (drawn("link_g"), drawn("link_a"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "a b.png", &flat(2, 2, [0; 4]));
@@ -207,7 +218,7 @@ fn unsafe_names_and_links_are_refused() {
 
 #[test]
 fn an_ending_in_capitals_is_refused_not_skipped() {
-    let (g, a) = (dir("capital_g"), dir("capital_a"));
+    let (g, a) = (drawn("capital_g"), drawn("capital_a"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [0; 4]));
     for name in ["t.PNG", "t.Png", "t.A11Y.JSON", "t.a11y.Json"] {
@@ -225,17 +236,17 @@ fn an_ending_in_capitals_is_refused_not_skipped() {
 
 #[test]
 fn the_folder_for_differences_may_not_be_a_folder_compared() {
-    let (g, a) = (dir("same_g"), dir("same_a"));
+    let (g, a) = (drawn("same_g"), drawn("same_a"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [9; 4]));
     assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &g])), 2);
     assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &a])), 2);
-    assert_eq!(fs::read_dir(&g).unwrap().count(), 1);
+    assert_eq!(names(&g), ["renderer.json", "s.png"]);
 }
 
 #[test]
 fn trees_are_compared_by_structure_and_reported_by_path() {
-    let (g, a) = (dir("tree_g"), dir("tree_a"));
+    let (g, a) = (drawn("tree_g"), drawn("tree_a"));
     put(&g, "s.a11y.json", tree(r#""Save""#).as_bytes());
     put(&a, "s.a11y.json", tree(r#""Save""#).as_bytes());
     assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
@@ -252,7 +263,7 @@ fn trees_are_compared_by_structure_and_reported_by_path() {
 
 #[test]
 fn broken_trees_and_unknown_fields_are_no_answer() {
-    let (g, a) = (dir("badtree_g"), dir("badtree_a"));
+    let (g, a) = (drawn("badtree_g"), drawn("badtree_a"));
     put(&g, "s.a11y.json", tree(r#""x""#).as_bytes());
     for bad in ["{", "", r#"{"version":1,"root":{"role":"w","shade":"red"}}"#, r#"{"version":9,"root":{"role":"w"}}"#] {
         put(&a, "s.a11y.json", bad.as_bytes());
@@ -262,7 +273,7 @@ fn broken_trees_and_unknown_fields_are_no_answer() {
 
 #[test]
 fn accept_rewrites_exactly_the_scenes_named() {
-    let (g, a) = (dir("acc_g"), dir("acc_a"));
+    let (g, a) = (drawn("acc_g"), drawn("acc_a"));
     for scene in ["one", "two", "three"] {
         put(&g, &format!("{scene}.png"), &flat(2, 2, [0; 4]));
         put(&a, &format!("{scene}.png"), &flat(2, 2, [200; 4]));
@@ -277,14 +288,12 @@ fn accept_rewrites_exactly_the_scenes_named() {
     assert_eq!(fs::read(g.join("two.a11y.json")).unwrap(), fs::read(a.join("two.a11y.json")).unwrap());
     assert_eq!(fs::read(g.join("three.png")).unwrap(), before);
     assert!(stdout(&out).contains("3 files accepted"));
-    let mut names: Vec<_> = fs::read_dir(&g).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    names.sort();
-    assert_eq!(names, ["one.png", "three.png", "two.a11y.json", "two.png"], "no temporary file is left");
+    assert_eq!(names(&g), ["one.png", "renderer.json", "three.png", "two.a11y.json", "two.png"], "no temporary file is left");
 }
 
 #[test]
 fn accept_with_an_unknown_name_changes_nothing() {
-    let (g, a) = (dir("unk_g"), dir("unk_a"));
+    let (g, a) = (drawn("unk_g"), drawn("unk_a"));
     put(&g, "one.png", &flat(2, 2, [0; 4]));
     put(&a, "one.png", &flat(2, 2, [200; 4]));
     let before = fs::read(g.join("one.png")).unwrap();
@@ -304,10 +313,11 @@ fn accept_with_an_unknown_name_changes_nothing() {
 
 #[test]
 fn accept_can_make_a_first_golden() {
-    let (g, a) = (dir("first_g"), dir("first_a"));
+    let (g, a) = (dir("first_g"), drawn("first_a"));
     put(&a, "new.png", &flat(2, 2, [5; 4]));
     assert_eq!(code(&run(&[&"compare", &g, &a])), 2);
     assert_eq!(code(&run(&[&"accept", &"--goldens", &g, &"--actual", &a, &"new"])), 0);
+    assert_eq!(names(&g), ["new.png", "renderer.json"], "the record comes with the first golden");
     assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
 }
 
@@ -332,7 +342,7 @@ impl Rng {
 #[test]
 fn a_folder_compared_with_a_copy_never_differs() {
     let mut rng = Rng(7);
-    let (g, a) = (dir("self_g"), dir("self_a"));
+    let (g, a) = (drawn("self_g"), drawn("self_a"));
     for round in 0..10 {
         let bytes = rng.picture();
         put(&g, &format!("s{round}.png"), &bytes);
@@ -344,7 +354,7 @@ fn a_folder_compared_with_a_copy_never_differs() {
 #[test]
 fn comparing_either_way_round_gives_the_same_answer() {
     let mut rng = Rng(99);
-    let (g, a) = (dir("sym_g"), dir("sym_a"));
+    let (g, a) = (drawn("sym_g"), drawn("sym_a"));
     for round in 0..25 {
         put(&g, "s.png", &rng.picture());
         // Same size half of the time, so that both the size path and the pixel path run.
@@ -361,7 +371,7 @@ fn comparing_either_way_round_gives_the_same_answer() {
 fn accepting_then_comparing_passes() {
     let mut rng = Rng(2024);
     for round in 0..15 {
-        let (g, a) = (dir(&format!("prop_g{round}")), dir(&format!("prop_a{round}")));
+        let (g, a) = (drawn(&format!("prop_g{round}")), drawn(&format!("prop_a{round}")));
         let scenes = 1 + rng.below(3);
         for scene in 0..scenes {
             put(&g, &format!("s{scene}.png"), &rng.picture());
@@ -377,7 +387,7 @@ fn accepting_then_comparing_passes() {
 
 #[test]
 fn a_folder_compared_with_itself_or_a_link_to_it_is_refused() {
-    let g = dir("selfsame_g");
+    let g = drawn("selfsame_g");
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     let out = run(&[&"compare", &g, &g]);
     assert_eq!(code(&out), 2, "{}", stdout(&out));
@@ -390,7 +400,7 @@ fn a_folder_compared_with_itself_or_a_link_to_it_is_refused() {
 
 #[test]
 fn a_stale_picture_of_the_difference_is_removed_whatever_happens_to_the_scene() {
-    let (g, a, out_dir) = (dir("stale_g"), dir("stale_a"), dir("stale_out"));
+    let (g, a, out_dir) = (drawn("stale_g"), drawn("stale_a"), dir("stale_out"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&g, "gone.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [9; 4]));
@@ -406,7 +416,7 @@ fn a_stale_picture_of_the_difference_is_removed_whatever_happens_to_the_scene() 
 
 #[test]
 fn a_stale_picture_of_the_difference_is_removed_when_there_are_no_new_files() {
-    let (g, a, out_dir) = (dir("stale_empty_g"), dir("stale_empty_a"), dir("stale_empty_out"));
+    let (g, a, out_dir) = (drawn("stale_empty_g"), drawn("stale_empty_a"), dir("stale_empty_out"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [9; 4]));
     assert_eq!(code(&run(&[&"compare", &g, &a, &"--diff-dir", &out_dir])), 1);
@@ -422,7 +432,7 @@ fn a_stale_picture_of_the_difference_is_removed_when_there_are_no_new_files() {
 
 #[test]
 fn the_accept_command_is_printed_with_the_end_of_options_marker() {
-    let (g, a) = (dir("marker_g"), dir("marker_a"));
+    let (g, a) = (drawn("marker_g"), drawn("marker_a"));
     put(&g, "s.png", &flat(2, 2, [0; 4]));
     put(&a, "s.png", &flat(2, 2, [9; 4]));
     let text = stdout(&run(&[&"compare", &g, &a]));
@@ -431,7 +441,7 @@ fn the_accept_command_is_printed_with_the_end_of_options_marker() {
 
 #[test]
 fn trees_with_children_in_another_order_differ() {
-    let (g, a) = (dir("order_g"), dir("order_a"));
+    let (g, a) = (drawn("order_g"), drawn("order_a"));
     let tree = |kids: &str| format!(r#"{{"version":1,"root":{{"role":"w","children":[{kids}]}}}}"#);
     let ok = r#"{"role":"button","key":"ok","name":"OK"}"#;
     let warning = r#"{"role":"text","name":"Warning"}"#;
@@ -449,7 +459,7 @@ fn the_same_damaged_file_on_both_sides_is_no_answer() {
     let at = wrong_sum.len() - 13; // the checksum of the chunk before IEND
     wrong_sum[at] ^= 1;
     for (name, bytes) in [("cut", &whole[..whole.len() - 20]), ("sum", &wrong_sum[..])] {
-        let (g, a) = (dir(&format!("damaged_g_{name}")), dir(&format!("damaged_a_{name}")));
+        let (g, a) = (drawn(&format!("damaged_g_{name}")), drawn(&format!("damaged_a_{name}")));
         put(&g, "s.png", bytes);
         put(&a, "s.png", bytes);
         let out = run(&[&"compare", &g, &a]);
@@ -460,7 +470,7 @@ fn the_same_damaged_file_on_both_sides_is_no_answer() {
 
 #[test]
 fn many_scenes_are_reported_in_order_every_time() {
-    let (g, a) = (dir("many_g"), dir("many_a"));
+    let (g, a) = (drawn("many_g"), drawn("many_a"));
     let broken = &flat(3, 3, [5; 4])[..40];
     for i in 0..40 {
         let scene = format!("s{i:02}");
@@ -507,7 +517,7 @@ fn many_scenes_are_reported_in_order_every_time() {
 /// `draw` writes two files for a scene, so the limit is one of scenes: what it draws, `compare` takes.
 #[test]
 fn a_folder_may_hold_both_files_of_10000_scenes() {
-    let (goldens, actual) = (dir("limit_goldens"), dir("limit_actual"));
+    let (goldens, actual) = (drawn("limit_goldens"), drawn("limit_actual"));
     for i in 0..10_000 {
         put(&goldens, &format!("{i}.png"), b"");
         put(&goldens, &format!("{i}.a11y.json"), b"");
@@ -522,6 +532,81 @@ fn a_folder_may_hold_both_files_of_10000_scenes() {
     assert_eq!(code(&ran), 2);
     assert!(stdout(&ran).contains("holds more than 10000 scenes"), "{}", stdout(&ran));
     fs::remove_dir_all(&goldens).unwrap();
+}
+
+#[test]
+fn folders_drawn_with_another_renderer_or_fonts_are_not_compared() {
+    let (g, a) = (drawn("record_g"), drawn("record_a"));
+    // The pictures are equal: only the records differ.
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [0; 4]));
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
+    for (from, to, named) in [
+        ("LLVM 20.1.2", "LLVM 21.0.0", "renderer \"llvmpipe (LLVM 20.1.2, 256 bits)\" -> \"llvmpipe (LLVM 21.0.0, 256 bits)\""),
+        ("\"ab\"", "\"cd\"", "SHA-256 of the driver's library \"ab\" -> \"cd\""),
+        ("false", "true", "system fonts false -> true"),
+    ] {
+        put(&a, "renderer.json", RECORD.replace(from, to).as_bytes());
+        let out = run(&[&"compare", &g, &a]);
+        assert_eq!(code(&out), 2, "{named}: {}", stdout(&out));
+        assert!(stdout(&out).contains(named), "{named}: {}", stdout(&out));
+        assert!(!stdout(&out).contains("1 match"), "{}", stdout(&out));
+    }
+}
+
+#[test]
+fn a_folder_without_a_readable_record_is_no_answer() {
+    let (g, a) = (drawn("norecord_g"), drawn("norecord_a"));
+    put(&g, "s.png", &flat(2, 2, [0; 4]));
+    put(&a, "s.png", &flat(2, 2, [0; 4]));
+    for folder in [&g, &a] {
+        let shown = folder.display().to_string();
+        fs::remove_file(folder.join("renderer.json")).unwrap();
+        let out = run(&[&"compare", &g, &a]);
+        assert_eq!(code(&out), 2, "{}", stdout(&out));
+        assert!(stdout(&out).contains(&format!("\"{shown}\" has no renderer.json")), "{}", stdout(&out));
+        put(folder, "renderer.json", b"{}");
+        let out = run(&[&"compare", &g, &a]);
+        assert_eq!(code(&out), 2, "{}", stdout(&out));
+        assert!(stdout(&out).contains("is not a record"), "{}", stdout(&out));
+        put(folder, "renderer.json", RECORD.as_bytes());
+    }
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0);
+}
+
+#[test]
+fn accept_never_mixes_goldens_of_two_renderers() {
+    let (g, a) = (drawn("mix_g"), drawn("mix_a"));
+    let newer = RECORD.replace("LLVM 20.1.2", "LLVM 21.0.0");
+    for scene in ["one.png", "two.png"] {
+        put(&g, scene, &flat(2, 2, [0; 4]));
+        put(&a, scene, &flat(2, 2, [200; 4]));
+    }
+    put(&a, "renderer.json", newer.as_bytes());
+    let accept = |scenes: &[&str]| {
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"accept", &"--goldens", &g, &"--actual", &a];
+        args.extend(scenes.iter().map(|n| n as &dyn AsRef<std::ffi::OsStr>));
+        run(&args)
+    };
+    // Another record, then none: both leave "two" behind.
+    for old in [Some(RECORD), None] {
+        match old {
+            Some(record) => put(&g, "renderer.json", record.as_bytes()),
+            None => fs::remove_file(g.join("renderer.json")).unwrap(),
+        }
+        let out = accept(&["one"]);
+        assert_eq!(code(&out), 2, "{}", stdout(&out));
+        assert!(stdout(&out).contains("the first is two.png"), "{}", stdout(&out));
+        assert_eq!(fs::read(g.join("one.png")).unwrap(), flat(2, 2, [0; 4]), "nothing is accepted");
+        assert_eq!(fs::read(g.join("renderer.json")).ok().as_deref(), old.map(str::as_bytes));
+    }
+    put(&g, "renderer.json", RECORD.as_bytes());
+    let out = accept(&["one", "two"]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(code(&run(&[&"compare", &g, &a])), 0, "every golden is replaced, and the record with them");
+    // New files that don't say what drew them are never made goldens.
+    fs::remove_file(a.join("renderer.json")).unwrap();
+    assert_eq!(code(&accept(&["one", "two"])), 2);
 }
 
 /// Stands in for a Rune app: a shell script that answers as Rune does. `draw_line` runs when it is asked for a scene,

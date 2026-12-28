@@ -18,15 +18,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::compare::{MATCH, NO_ANSWER, Outcome, in_parallel};
+use crate::record::{self, Record};
 use crate::scene::{self, Kind, escape};
 use crate::{picture, process, rune};
 
-/// The file beside the pictures that says what drew them.
-pub(crate) const RECORD: &str = "renderer.json";
 /// The largest driver library read, to hash it.
 const MAX_LIBRARY_BYTES: u64 = 256 << 20;
 /// The largest file `--tree` writes that is read. It holds every element, not only the accessibility tree.
@@ -53,27 +52,6 @@ pub(crate) struct Options {
 pub(crate) enum App {
     Program(PathBuf),
     Build { manifest: PathBuf, bin: Option<String> },
-}
-
-#[derive(Serialize)]
-struct Record<'a> {
-    version: u32,
-    renderer: Renderer<'a>,
-    fonts: Fonts,
-}
-
-#[derive(Serialize)]
-struct Renderer<'a> {
-    /// As the driver names itself.
-    name: &'a str,
-    /// Of the driver's library.
-    library_sha256: &'a str,
-}
-
-#[derive(Serialize)]
-struct Fonts {
-    /// Whether the app could read the machine's fonts. Always false: it has only its own.
-    system: bool,
 }
 
 pub(crate) fn run(options: &Options) -> Outcome {
@@ -246,10 +224,8 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
     let (Some(name), None) = (renderers.next(), renderers.next()) else {
         return Err(one("the scenes were not all drawn with one renderer".to_owned()));
     };
-    let record = Record { version: 1, renderer: Renderer { name: &name, library_sha256: &digest }, fonts: Fonts { system: false } };
-    let mut bytes = serde_json::to_vec_pretty(&record).map_err(|e| one(format!("can't write {RECORD}: {e}")))?;
-    bytes.push(b'\n');
-    scene::write_atomic(&work.scenes(), RECORD, &bytes).map_err(|e| one(e.0))?;
+    let bytes = Record::new(name.clone(), digest).to_bytes().map_err(one)?;
+    scene::write_atomic(&work.scenes(), record::FILE, &bytes).map_err(|e| one(e.0))?;
     // An empty folder is replaced, one that isn't empty any more is not.
     fs::rename(work.scenes(), &options.out).map_err(|e| one(format!("can't make {}: {e}", shown(&options.out))))?;
     Ok(format!("{} scenes drawn in {} with {}\n", scenes.len(), shown(&options.out), escape(&name)))

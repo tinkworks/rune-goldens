@@ -1,7 +1,12 @@
 //! `accept --goldens <dir> --actual <dir> <scene>...`: makes the new files of the scenes named the goldens.
 //!
 //! - Exactly the scenes named are touched: for each, its picture and its tree, whichever the `actual` folder has.
-//!   Nothing else is read or written, so the work grows with the names given, not with the size of the folders.
+//!   Beside them only the two records of what drew the pictures (`renderer.json`) are read, so the work grows with the
+//!   names given, not with the size of the folders.
+//! - Goldens are never a mix of two renderers. When the records differ, or the goldens have none, the names in the
+//!   goldens folder are listed: if every golden is replaced, the new record goes with them, else nothing is accepted.
+//!   The old record is removed first and the new one written last, so goldens left half replaced have none, and
+//!   `compare` refuses them.
 //! - A name that is not a scene name, or a scene with neither file in `actual`, is an error (exit 2), and nothing is
 //!   changed. So is a file that is a link, not regular, too large, or not a readable picture or tree: a golden is never
 //!   made from something `compare` would refuse. A scene with no golden yet is accepted: that is how one is made.
@@ -17,6 +22,7 @@ use std::path::Path;
 
 use crate::compare::{MATCH, NO_ANSWER, Outcome};
 use crate::picture;
+use crate::record;
 use crate::scene::{self, Kind, escape};
 use crate::tree;
 
@@ -67,8 +73,23 @@ pub(crate) fn run(goldens: &Path, actual: &Path, scenes: &[String]) -> Outcome {
             ));
         }
     }
+    // Without a problem so far only: with one, it could blame the record for a file that was refused above.
+    let new_record = if problems.is_empty() {
+        new_record(goldens, actual, &files).unwrap_or_else(|e| {
+            problems.push(e);
+            None
+        })
+    } else {
+        None
+    };
     if !problems.is_empty() {
         return refuse(problems);
+    }
+    if let Some(bytes) = new_record {
+        match fs::remove_file(goldens.join(record::FILE)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return refuse(vec![format!("can't remove the old {}: {e}", record::FILE)]),
+            _ => files.push((record::FILE.to_owned(), bytes)),
+        }
     }
     let mut text = String::new();
     for (name, bytes) in &files {
@@ -80,4 +101,31 @@ pub(crate) fn run(goldens: &Path, actual: &Path, scenes: &[String]) -> Outcome {
     }
     text.push_str(&format!("{} files accepted\n", files.len()));
     Outcome { code: MATCH, text }
+}
+
+/// The record to write after `files`, or `None` when the goldens have the same one already.
+fn new_record(goldens: &Path, actual: &Path, files: &[(String, Vec<u8>)]) -> Result<Option<Vec<u8>>, String> {
+    let new = record::read(actual)?;
+    let why = match record::read(goldens) {
+        Ok(old) => {
+            let differences = old.differences(&new);
+            if differences.is_empty() {
+                return Ok(None);
+            }
+            format!("the goldens were drawn with another renderer or fonts: {}", differences.join(", "))
+        }
+        Err(e) => e,
+    };
+    let replaced: BTreeSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let listed = scene::list(goldens).map_err(|e| e.0)?;
+    let mut stay = listed.keys().map(ToString::to_string).filter(|name| !replaced.contains(name.as_str()));
+    match stay.next() {
+        None => new.to_bytes().map(Some),
+        Some(first) => {
+            let count = 1 + stay.count();
+            Err(format!(
+                "{why}\n  accept every scene at once, or remove the goldens that would stay as they are: {count}, the first is {first}"
+            ))
+        }
+    }
 }

@@ -17,7 +17,7 @@ rune-goldens does this for [Rune](https://github.com/anomalyco/rune) apps:
 Still to come: knowing which scenes a change can reach, so that only those are drawn.
 
 It compares with what was saved: it can't say whether a design is good. Pictures are only comparable when they are drawn
-with the same renderer and fonts, so it will refuse to compare across two that differ.
+with the same renderer and fonts, so `compare` refuses two folders whose records of them differ.
 
 ## Use
 
@@ -85,8 +85,8 @@ Beside the scenes is `renderer.json`, the record of what drew them:
 `version` is 1. `renderer.name` is what the driver calls itself: its LLVM and the width of the vectors it uses on this
 processor. `renderer.library_sha256` is the SHA-256 of the driver's library, which changes with the version of Mesa.
 `fonts.system` says whether the machine's fonts could be read, which is always `false`. The fonts themselves are not
-listed: they are part of the app, so a change of them is a difference to look at. `compare` and `accept` don't read
-this file yet.
+listed: they are part of the app, so a change of them is a difference to look at. `compare` and `accept` read this file
+in both folders: keep it with the goldens.
 
 ### `compare <goldens> <actual>`
 
@@ -101,6 +101,10 @@ Every scene in either folder is compared. A line is printed for each file that d
 
 With neither limit given, no pixel may differ. With both, both must hold. `compare X X`, or two names for one folder (a
 link), is exit 2: a folder always matches itself.
+
+Both folders need the record `draw` writes, `renderer.json`. When the renderer's name, the hash of its library or
+`fonts.system` differ, or a folder has no record or one that can't be read, that is **no answer** (exit 2): what differs
+is named and no scene is compared. Only a goldens folder without a scene needs no record yet.
 
 Decisions about pictures:
 
@@ -153,11 +157,17 @@ escaped (control and text-direction characters as `\u{..}`), and at most 50 diff
 
 ### `accept --goldens <dir> --actual <dir> <scene>...`
 
-Copies the new picture and tree of each scene named over its golden, and touches nothing else. It does not even read the
-other files of either folder. A name that is not a scene name, a scene with neither file in `actual`, or a new file that
+Copies the new picture and tree of each scene named over its golden. Of the other files it reads only the two records,
+`renderer.json`. A name that is not a scene name, a scene with neither file in `actual`, or a new file that
 `compare` would refuse (a link, too large, not a readable picture or tree) is exit 2 and nothing is changed. The goldens
 folder must exist. Each file is written to a temporary file next to its target and renamed over it. Several files are
 not one atomic step: if a write fails, the files already renamed are listed.
+
+Goldens are never a mix of two renderers. The new files need a record. When the goldens have the same one, it stays. When
+theirs differs or is missing, every golden must be replaced at once, and the new record is copied with them; if one would
+stay as it was, that is exit 2 and nothing is changed. So the first `accept` into an empty folder brings the record, and
+after an update of Mesa all scenes are accepted together. While the goldens are being replaced they have no record, so
+`compare` refuses them if that was interrupted.
 
 ## Exit codes
 
@@ -165,7 +175,7 @@ not one atomic step: if a write fails, the files already renamed are listed.
 | --- | --- |
 | 0 | `draw`: every scene is drawn. `compare`: everything matches. `accept`: done. |
 | 1 | `compare`: something differs, or a golden has no new file. |
-| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept` or `draw`, an app that can't be built or has no scenes, a scene that can't be drawn, no llvmpipe, an `--out` that isn't empty, or a command line that is wrong. 2 wins over 1. |
+| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, folders drawn with another renderer or fonts, a missing or broken `renderer.json`, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept` or `draw`, an app that can't be built or has no scenes, a scene that can't be drawn, no llvmpipe, an `--out` that isn't empty, or a command line that is wrong. 2 wins over 1. |
 
 ## Speed
 
