@@ -48,6 +48,7 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/scene.rs`: scene names, listing a folder and reading a file within bounds, escaping output, atomic writes.
 - `src/picture.rs`: PNG decoding within limits and the pixel comparison. `src/tree.rs`: the tree format and its comparison.
 - `src/compare.rs`, `src/accept.rs`, `src/draw.rs`: the commands. Exit codes are in the README, in one table.
+- `src/record.rs`: `renderer.json`, what drew a folder's pictures, and what differs between two.
 - `src/rune.rs`: what a Rune app prints and writes when it is asked to draw. `src/process.rs`: running it with a time limit.
 - `scripts/bench.sh`: times `compare` on made pictures; the README's numbers come from it.
 - `tests/cli.rs`: runs the built binary; for `draw`, on a shell script that answers as a Rune app does.
