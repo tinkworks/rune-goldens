@@ -24,6 +24,8 @@ cargo fmt --check && cargo lint && cargo t
 
 `scripts/draw-fixture.sh` draws a real Rune app (Linux, `mesa-vulkan-drivers`, `fonts-dejavu-core`, root or sudo; the
 first run builds Rune, about a minute on 4 cores). Run it when `draw` changes; CI always does.
+`scripts/reach-fixture.sh` (also needs `strace`) checks `draw --reach` against drawing every scene, one change at a time. Run it
+when `code`, `profile`, `trace`, `reach` or `cargo` changes, and after a new Rust version: the profile's format is LLVM's.
 
 The `props` modules hold property tests ([tear](https://github.com/anomalyco/tear)) with a fixed seed. Search further with
 `PBT_SEED=<n> PBT_MAX_RUNS=50000 cargo test props`; a bug they find gets a named regression test.
@@ -49,14 +51,16 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 - `src/picture.rs`: PNG decoding within limits and the pixel comparison. `src/tree.rs`: the tree format and its comparison.
 - `src/compare.rs`, `src/accept.rs`, `src/draw.rs`: the commands. Exit codes are in the README, in one table.
 - `src/rune.rs`: what a Rune app prints and writes when it is asked to draw. `src/process.rs`: running it with a time limit.
+- `src/reach.rs`: the map of what each scene reached, and which scenes a change reaches. `src/code.rs`: the hash of each
+  compiled function. `src/profile.rs`: which functions ran. `src/trace.rs`: which files were looked at. `src/cargo.rs`: the builds.
 - `scripts/bench.sh`: times `compare` on made pictures; the README's numbers come from it.
 - `tests/cli.rs`: runs the built binary; for `draw`, on a shell script that answers as a Rune app does.
-- `tests/fixture-app`: a Rune app with its own workspace and lock file, for `scripts/draw-fixture.sh`.
+- `tests/fixture-app`: a Rune app with its own workspace and lock file, for `scripts/draw-fixture.sh` and `scripts/reach-fixture.sh`.
 - `mek/pull-request.js`: what [mek](https://github.com/tinkworks/mek) checks on a pull request, beside `ci.yml`.
 
 ## Next
 
-From tinkworks/mek#464, in this order. Steps 1 to 4 are done: `compare` (pictures and trees), `accept` and `draw`.
+From tinkworks/mek#464, in this order. Steps 1 to 5 are done: `compare` (pictures and trees), `accept`, `draw`,
+and drawing only the scenes a change reaches (`draw --map`, `draw --reach`).
 
-5. Draw only the scenes a change reaches, from a map recorded on main. Check it against a full run.
 6. Measure on mek's app, then `goldens()` in mek, then releases.

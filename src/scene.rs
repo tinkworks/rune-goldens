@@ -105,6 +105,11 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
+/// A path in quotes, for one line of output.
+pub(crate) fn shown(path: &Path) -> String {
+    format!("\"{}\"", escape(&path.display().to_string()))
+}
+
 /// The scene files of one folder, with the path of each.
 pub(crate) fn list(dir: &Path) -> Result<BTreeMap<Item, PathBuf>, Unusable> {
     let shown = escape(&dir.display().to_string());

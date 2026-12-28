@@ -8,22 +8,27 @@
 //!   time zone and language. Only compiled shaders pass from one to the next. A process that says it drew with anything else, or doesn't say, is an error.
 //! - All or nothing. The scenes are drawn in a folder next to `out`, which becomes `out` when every one of them is
 //!   there and readable. `out` must be missing or empty, so that no picture of an earlier run is taken for a new one.
+//! - `--map` saves what each scene reached beside drawing it (`crate::reach`). `--reach` draws only the scenes a change
+//!   reaches, and takes the golden of every other one, but only when it is, byte for byte, what was drawn for the map.
+//!   So `out` holds what drawing every scene would have given, and `compare` gives the same answer.
 //! - Exit codes: 0 drawn, 2 not, and then `out` is as it was.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::code::Code;
 use crate::compare::{MATCH, NO_ANSWER, Outcome, in_parallel};
-use crate::scene::{self, Kind, escape};
-use crate::{picture, process, rune};
+use crate::reach::{Map, Run, Seen};
+use crate::scene::{self, Kind, escape, shown};
+use crate::{cargo, code, picture, process, profile, reach, rune, trace};
 
 /// The file beside the pictures that says what drew them.
 pub(crate) const RECORD: &str = "renderer.json";
@@ -48,6 +53,17 @@ pub(crate) struct Options {
     pub(crate) timeout: Duration,
     /// The scenes to draw. None: all.
     pub(crate) scenes: Vec<String>,
+    /// What to do with the map of what each scene reaches.
+    pub(crate) reach: Reach,
+}
+
+pub(crate) enum Reach {
+    /// Nothing: draw all scenes wanted.
+    Off,
+    /// Save it here.
+    Record(PathBuf),
+    /// Draw only scenes that reach something that is not as in the map; take the others from `goldens`.
+    Use { map: PathBuf, goldens: PathBuf },
 }
 
 pub(crate) enum App {
@@ -84,10 +100,6 @@ pub(crate) fn run(options: &Options) -> Outcome {
             text: problems.iter().fold("no answer: nothing was drawn\n".to_owned(), |text, p| text + "  " + p + "\n"),
         },
     }
-}
-
-fn shown(path: &Path) -> String {
-    format!("\"{}\"", escape(&path.display().to_string()))
 }
 
 /// The folder the scenes are drawn in, next to `out`. It is removed with everything left in it when this is dropped.
@@ -160,7 +172,7 @@ impl Work {
             let work = fs::canonicalize(parent)?.join(hidden);
             fs::create_dir(&work)?;
             let work = Work(work);
-            for dir in [work.scenes(), work.dumps(), work.starts(), work.shaders()] {
+            for dir in [work.scenes(), work.dumps(), work.starts(), work.shaders(), work.seen()] {
                 fs::create_dir(dir)?;
             }
             fs::write(work.fonts(), NO_FONTS)?;
@@ -192,6 +204,11 @@ impl Work {
         self.0.join("fonts.conf")
     }
 
+    /// Holds the profile and the trace of each scene.
+    fn seen(&self) -> PathBuf {
+        self.0.join("seen")
+    }
+
     fn driver(&self) -> PathBuf {
         self.0.join("driver.json")
     }
@@ -210,13 +227,28 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
     });
     fs::write(work.driver(), manifest.to_string()).map_err(|e| one(format!("can't write the driver's manifest: {e}")))?;
 
-    let app = match &options.app {
-        App::Program(path) => fs::canonicalize(path).map_err(|e| one(format!("can't find the app {}: {e}", shown(path))))?,
-        App::Build { manifest, bin } => build(manifest, bin.as_deref()).map_err(one)?,
+    let map = match &options.reach {
+        Reach::Use { map, goldens } => Some((Map::read(map).map_err(one)?, goldens)),
+        Reach::Off | Reach::Record(_) => None,
+    };
+    let cwd = std::env::current_dir().map_err(|e| one(format!("can't tell the current folder: {e}")))?;
+    if let Reach::Record(_) = options.reach {
+        tracer(&work).map_err(one)?;
+    }
+
+    let mut looked_into = None;
+    let app = match (&options.app, &options.reach) {
+        (App::Program(path), _) => fs::canonicalize(path).map_err(|e| one(format!("can't find the app {}: {e}", shown(path))))?,
+        (App::Build { manifest, bin }, Reach::Off) => cargo::build(manifest, bin.as_deref()).map_err(one)?,
+        (App::Build { manifest, bin }, Reach::Record(_) | Reach::Use { .. }) => {
+            let (program, run, code) = look_into(manifest, bin.as_deref(), &cwd, &digest, options.jobs).map_err(one)?;
+            looked_into = Some((run, code));
+            program
+        }
     };
     // A scene's name has no dot, so this one is free.
     let listed = Start::new(&work, "list.scenes")
-        .and_then(|start| process::run(command(&app, &work, &start).args(["--list-scenes", "--json"]), options.timeout))
+        .and_then(|start| process::run(command(&app, &work, &start, None).args(["--list-scenes", "--json"]), options.timeout))
         .and_then(|ran| rune::scenes(&ran.stdout))
         .map_err(|e| one(format!("{} --list-scenes: {e}", shown(&app))))?;
     let wanted: BTreeSet<&String> = options.scenes.iter().collect();
@@ -230,37 +262,133 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
     }
     let scenes: Vec<&String> = if wanted.is_empty() { listed.iter().collect() } else { wanted.into_iter().collect() };
 
-    let drawn = in_parallel(&scenes, options.jobs, |scene| draw_one(&app, scene, &work, options.timeout));
-    let mut renderers = BTreeSet::new();
-    let mut problems = Vec::new();
-    for (scene, result) in scenes.iter().zip(drawn) {
-        match result {
-            Ok(name) => drop(renderers.insert(name)),
-            Err(e) => problems.push(format!("scene {scene}: {e}")),
+    let mut text = String::new();
+    let record = matches!(options.reach, Reach::Record(_));
+    let mut drawn = Drawn::default();
+    let mut reached = scenes.clone();
+    let mut kept = Vec::new();
+    if let (Some((map, goldens)), Some((run, code))) = (&map, &looked_into) {
+        reached.clear();
+        for (scene, why) in scenes.iter().copied().zip(map.why(&scenes, run, code, &cwd, options.jobs)) {
+            let why = match (why, reach::golden(goldens, scene)) {
+                (Some(why), _) => why,
+                (None, Some((picture, tree))) if map.drew(scene, &picture, &tree) => {
+                    kept.push((scene, picture, tree));
+                    continue;
+                }
+                (None, _) => "its golden is not what was drawn for the map".to_owned(),
+            };
+            text.push_str(&format!("draw      {scene}: {why}\n"));
+            reached.push(scene);
         }
     }
-    if !problems.is_empty() {
-        return Err(problems);
+    drawn.add(&reached, &app, &work, options, record)?;
+    // The goldens answer for a scene only when this machine would have drawn it with the same renderer.
+    if let Some((map, _)) = &map
+        && !kept.is_empty()
+        && drawn.renderers.iter().any(|name| *name != map.renderer)
+    {
+        text.push_str(&format!("draw      the other {}: the renderer is another one than the map's\n", kept.len()));
+        let rest: Vec<&String> = kept.drain(..).map(|(scene, _, _)| scene).collect();
+        drawn.add(&rest, &app, &work, options, record)?;
+        reached.extend(rest);
     }
-    let mut renderers = renderers.into_iter();
+    for (scene, picture, tree) in &kept {
+        for (kind, bytes) in [(Kind::Picture, picture), (Kind::Tree, tree)] {
+            scene::write_atomic(&work.scenes(), &kind.file_name(scene), bytes).map_err(|e| one(e.0))?;
+        }
+    }
+    if let (true, Some((map, _))) = (reached.is_empty(), &map) {
+        drawn.renderers.insert(map.renderer.clone());
+    }
+    let mut renderers = drawn.renderers.into_iter();
     let (Some(name), None) = (renderers.next(), renderers.next()) else {
         return Err(one("the scenes were not all drawn with one renderer".to_owned()));
     };
-    let record = Record { version: 1, renderer: Renderer { name: &name, library_sha256: &digest }, fonts: Fonts { system: false } };
-    let mut bytes = serde_json::to_vec_pretty(&record).map_err(|e| one(format!("can't write {RECORD}: {e}")))?;
-    bytes.push(b'\n');
-    scene::write_atomic(&work.scenes(), RECORD, &bytes).map_err(|e| one(e.0))?;
+    write_record(&work, &name, &digest).map_err(one)?;
+    text.push_str(&format!("{} scenes drawn in {} with {}\n", reached.len(), shown(&options.out), escape(&name)));
+    if map.is_some() {
+        text.push_str(&format!("{} scenes taken from the goldens: nothing they reach has changed\n", kept.len()));
+    }
+    if let (Reach::Record(path), Some((run, code))) = (&options.reach, looked_into) {
+        let map = reach::record(run, name, &code, &drawn.seen, &cwd, options.jobs).map_err(one)?;
+        map.write(path).map_err(one)?;
+        text.push_str(&format!("what {} scenes reach is in {}\n", map.scenes(), shown(path)));
+    }
     // An empty folder is replaced, one that isn't empty any more is not.
     fs::rename(work.scenes(), &options.out).map_err(|e| one(format!("can't make {}: {e}", shown(&options.out))))?;
-    Ok(format!("{} scenes drawn in {} with {}\n", scenes.len(), shown(&options.out), escape(&name)))
+    Ok(text)
 }
 
-/// Draws one scene and gives the renderer's name.
-fn draw_one(app: &Path, scene: &str, work: &Work, timeout: Duration) -> Result<String, String> {
+/// Builds the app so that it can say what it ran, and reads its code.
+fn look_into(manifest: &Path, bin: Option<&str>, cwd: &Path, digest: &str, jobs: usize) -> Result<(PathBuf, Run, Code), String> {
+    let built = cargo::build_counted(manifest, bin)?;
+    let code = code::read(&built.code, jobs)?;
+    let mut libraries = BTreeMap::new();
+    for (path, state) in trace::states(&code::libraries(&built.libraries, &built.folders), jobs) {
+        libraries.insert(reach::from_here(&path, cwd)?, state);
+    }
+    let run = Run {
+        tool: env!("CARGO_PKG_VERSION").to_owned(),
+        toolchain: built.toolchain,
+        startup: trace::hex(&code.startup),
+        library_sha256: digest.to_owned(),
+        libraries,
+    };
+    Ok((built.program, run, code))
+}
+
+fn write_record(work: &Work, name: &str, digest: &str) -> Result<(), String> {
+    let record = Record { version: 1, renderer: Renderer { name, library_sha256: digest }, fonts: Fonts { system: false } };
+    let mut bytes = serde_json::to_vec_pretty(&record).map_err(|e| format!("can't write {RECORD}: {e}"))?;
+    bytes.push(b'\n');
+    scene::write_atomic(&work.scenes(), RECORD, &bytes).map_err(|e| e.0)
+}
+
+/// Fails when strace can't trace a program here.
+fn tracer(work: &Work) -> Result<(), String> {
+    let start = Start::new(work, "strace.check")?;
+    process::run(&mut command(Path::new("/bin/true"), work, &start, Some(&work.seen().join("check"))), Duration::from_secs(10))
+        .map(drop)
+        .map_err(|e| format!("--map needs strace 6.6 or later (Debian, Ubuntu: strace) to see which files a scene reads: {e}"))
+}
+
+/// What came of the scenes drawn so far.
+#[derive(Default)]
+struct Drawn {
+    renderers: BTreeSet<String>,
+    seen: Vec<Seen>,
+}
+
+impl Drawn {
+    fn add(&mut self, scenes: &[&String], app: &Path, work: &Work, options: &Options, record: bool) -> Result<(), Vec<String>> {
+        let drawn = in_parallel(scenes, options.jobs, |scene| draw_one(app, scene, work, options.timeout, record));
+        let mut problems = Vec::new();
+        for (scene, result) in scenes.iter().zip(drawn) {
+            match result {
+                Ok((name, seen)) => {
+                    self.renderers.insert(name);
+                    self.seen.extend(seen);
+                }
+                Err(e) => problems.push(format!("scene {scene}: {e}")),
+            }
+        }
+        if problems.is_empty() { Ok(()) } else { Err(problems) }
+    }
+}
+
+/// Draws one scene and gives the renderer's name and, with `record`, what the scene reached.
+fn draw_one(app: &Path, scene: &str, work: &Work, timeout: Duration, record: bool) -> Result<(String, Option<Seen>), String> {
     let picture = work.scenes().join(Kind::Picture.file_name(scene));
     let dump = work.dumps().join(format!("{scene}.json"));
     let start = Start::new(work, scene)?;
-    let mut command = command(app, work, &start);
+    let log = work.seen().join(format!("{scene}.trace"));
+    let profiles = work.seen().join(scene);
+    let mut command = command(app, work, &start, record.then_some(log.as_path()));
+    if record {
+        // One for each process: the app may start itself again.
+        command.env("LLVM_PROFILE_FILE", profiles.join("%p"));
+    }
     command.args(["--scene", scene, "--settle", "--snap"]).arg(&picture).arg("--tree").arg(&dump);
     let ran = process::run(&mut command, timeout)?;
     let renderer = rune::renderer(&ran.stderr)?;
@@ -268,12 +396,31 @@ fn draw_one(app: &Path, scene: &str, work: &Work, timeout: Duration) -> Result<S
     picture::check(&bytes).map_err(|e| format!("its picture is {e}"))?;
     let tree = rune::tree(&scene::read_bounded(&dump, MAX_DUMP_BYTES).map_err(|e| e.0)?)?;
     scene::write_atomic(&work.scenes(), &Kind::Tree.file_name(scene), &tree).map_err(|e| e.0)?;
-    Ok(renderer)
+    let seen = if record { Some(seen(scene, &log, &profiles, work, bytes, tree)?) } else { None };
+    Ok((renderer, seen))
 }
 
-/// The app with the environment every scene is drawn in, and nothing else in it.
-fn command(app: &Path, work: &Work, start: &Start) -> Command {
-    let mut command = Command::new(app);
+/// What strace and the app's counters say. Both files are removed: a profile is 85 MB for a small app.
+fn seen(scene: &str, log: &Path, profiles: &Path, work: &Work, picture: Vec<u8>, tree: Vec<u8>) -> Result<Seen, String> {
+    let mut ran = HashSet::new();
+    let written = fs::read_dir(profiles).map_err(|_| {
+        "it wrote no profile: does the app's cargo configuration set `target.*.rustflags`? Then set them in RUSTFLAGS instead".to_owned()
+    })?;
+    for file in written {
+        let file = file.map_err(|e| format!("can't read its profile: {e}"))?;
+        ran.extend(profile::ran(&scene::read_bounded(&file.path(), profile::MAX_BYTES).map_err(|e| e.0)?)?);
+    }
+    let _ = fs::remove_dir_all(profiles);
+    let cwd = std::env::current_dir().map_err(|e| format!("can't tell the current folder: {e}"))?;
+    let trace = scene::read_bounded(log, trace::MAX_BYTES).map_err(|e| e.0)?;
+    let _ = fs::remove_file(log);
+    Ok(Seen { scene: scene.to_owned(), ran, paths: trace::paths(&trace, &cwd, &work.0), picture, tree })
+}
+
+/// The app with the environment every scene is drawn in, and nothing else in it. With `log`, strace writes there which
+/// files it looks at.
+fn command(app: &Path, work: &Work, start: &Start, log: Option<&Path>) -> Command {
+    let mut command = log.map_or_else(|| Command::new(app), |log| trace::command(app, log));
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -294,7 +441,9 @@ fn command(app: &Path, work: &Work, start: &Start) -> Command {
         .env("WGPU_ADAPTER_NAME", "llvmpipe")
         // The processes share the cores, not each one's threads.
         .env("LP_NUM_THREADS", "1")
-        .env("RUNE_GPU_LOG", "1");
+        .env("RUNE_GPU_LOG", "1")
+        // Read only by an app that counts what it runs. Without it, that app says that it can't write.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
     command
 }
 
@@ -345,63 +494,4 @@ fn find_driver(dirs: &[&str]) -> Result<PathBuf, String> {
 fn sha256(path: &Path) -> Result<String, String> {
     let bytes = scene::read_bounded(path, MAX_LIBRARY_BYTES).map_err(|e| e.0)?;
     Ok(Sha256::digest(&bytes).iter().fold(String::new(), |hex, b| hex + &format!("{b:02x}")))
-}
-
-/// Builds the app with its own lock file and toolchain, and gives the one program that was built.
-fn build(manifest: &Path, bin: Option<&str>) -> Result<PathBuf, String> {
-    let manifest = fs::canonicalize(manifest).map_err(|e| format!("can't find {}: {e}", shown(manifest)))?;
-    if !manifest.is_file() {
-        return Err(format!("{} is not a Cargo.toml", shown(&manifest)));
-    }
-    let mut cargo = Command::new("cargo");
-    cargo.args(["build", "--locked", "--message-format=json-render-diagnostics", "--manifest-path"]).arg(&manifest);
-    match bin {
-        Some(name) => cargo.args(["--bin", name]),
-        None => cargo.arg("--bins"),
-    };
-    // rustup and cargo look for their files from the folder they are started in.
-    if let Some(dir) = manifest.parent() {
-        cargo.current_dir(dir);
-    }
-    // Its messages go straight to the terminal: a build can take minutes.
-    let out = cargo.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("cargo can't be started: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("cargo build failed ({}) for {}", out.status, shown(&manifest)));
-    }
-    program(&String::from_utf8_lossy(&out.stdout)).map_err(|e| format!("{}: {e}", shown(&manifest)))
-}
-
-/// The one program in cargo's JSON messages.
-fn program(messages: &str) -> Result<PathBuf, String> {
-    #[derive(Deserialize)]
-    struct Message {
-        executable: Option<PathBuf>,
-    }
-    let programs: BTreeSet<PathBuf> =
-        messages.lines().filter_map(|line| serde_json::from_str::<Message>(line).ok()).filter_map(|m| m.executable).collect();
-    let mut found = programs.iter();
-    match (found.next(), found.next()) {
-        (Some(one), None) => Ok(one.clone()),
-        (None, _) => Err("cargo built no program".to_owned()),
-        _ => {
-            let names: Vec<String> = programs.iter().filter_map(|p| p.file_name()).map(|n| escape(&n.to_string_lossy())).collect();
-            Err(format!("cargo built more than one program, name one with --bin: {}", names.join(", ")))
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_one_program_cargo_built() {
-        let lib = r#"{"reason":"compiler-artifact","executable":null}"#;
-        let bin = |p: &str| format!(r#"{{"reason":"compiler-artifact","executable":"{p}"}}"#);
-        let end = r#"{"reason":"build-finished","success":true}"#;
-        assert_eq!(program(&[lib, &bin("/t/app"), end].join("\n")).unwrap(), Path::new("/t/app"));
-        assert!(program(&[lib, end].join("\n")).unwrap_err().contains("no program"));
-        let two = program(&[bin("/t/app"), bin("/t/tool"), end.to_owned()].join("\n")).unwrap_err();
-        assert!(two.contains("--bin: app, tool"), "{two}");
-    }
 }

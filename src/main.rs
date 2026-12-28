@@ -1,12 +1,17 @@
 //! Draws a Rune app's scenes without a screen and compares pictures and accessibility trees with saved ones.
 
 mod accept;
+mod cargo;
+mod code;
 mod compare;
 mod draw;
 mod picture;
 mod process;
+mod profile;
+mod reach;
 mod rune;
 mod scene;
+mod trace;
 mod tree;
 
 use std::io::Write;
@@ -52,6 +57,15 @@ enum Command {
         /// The most seconds one scene may take.
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
         timeout: u64,
+        /// Saves what each scene reaches, its code and the files it reads, to this file. For main. Needs strace.
+        #[arg(long, value_name = "FILE", requires = "manifest", conflicts_with_all = ["app", "scenes", "reach"])]
+        map: Option<PathBuf>,
+        /// Draws only the scenes that a change since this map reaches, and takes the others from `--goldens`.
+        #[arg(long, value_name = "FILE", requires_all = ["manifest", "goldens"], conflicts_with = "app")]
+        reach: Option<PathBuf>,
+        /// With `--reach`: the folder of saved pictures and trees.
+        #[arg(long, value_name = "DIR", requires = "reach")]
+        goldens: Option<PathBuf>,
         /// The scenes to draw. By default all the app lists.
         scenes: Vec<String>,
     },
@@ -100,13 +114,18 @@ fn share(text: &str) -> Result<f64, String> {
 
 fn main() -> ExitCode {
     let outcome = match Cli::parse().command {
-        Command::Draw { app, manifest, bin, out, driver, jobs, timeout, scenes } => {
+        Command::Draw { app, manifest, bin, out, driver, jobs, timeout, map, reach, goldens, scenes } => {
             let app = match (app, manifest) {
                 (Some(program), _) => draw::App::Program(program),
                 (None, manifest) => draw::App::Build { manifest: manifest.unwrap_or_default(), bin },
             };
             let jobs = jobs.or_else(|| std::thread::available_parallelism().ok()).map_or(1, NonZeroUsize::get);
-            draw::run(&draw::Options { app, out, driver, jobs, timeout: Duration::from_secs(timeout), scenes })
+            let reach = match (map, reach) {
+                (Some(map), _) => draw::Reach::Record(map),
+                (None, Some(map)) => draw::Reach::Use { map, goldens: goldens.unwrap_or_default() },
+                (None, None) => draw::Reach::Off,
+            };
+            draw::run(&draw::Options { app, out, driver, jobs, timeout: Duration::from_secs(timeout), scenes, reach })
         }
         Command::Compare { goldens, actual, tolerance, max_diff_pixels, max_diff_share, diff_dir } => {
             let options = compare::Options { tolerance, max_pixels: max_diff_pixels, max_share: max_diff_share, diff_dir };

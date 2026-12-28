@@ -10,10 +10,14 @@ publish = false
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The names of functions in LLVM's profiles, which say what a scene ran (src/profile.rs), are MD5 hashes.
+md-5 = { version = "0.11", default-features = false }
+# Reads the compiled code of an app: ELF objects, alone and in `.rlib` archives (src/code.rs).
+object = { version = "0.41", default-features = false, features = ["archive", "elf", "read_core", "std"] }
 png = { version = "0.18", default-features = false }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
-# Names the driver library that drew the pictures (renderer.json).
+# Names the driver library that drew the pictures (renderer.json), and what a scene ran and read (src/reach.rs).
 sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]

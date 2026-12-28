@@ -726,3 +726,47 @@ fn draw_without_scenes_a_driver_or_an_app_is_no_answer() {
     assert_eq!(code(&run(&[&"draw", &"--out", &root.join("o"), &"--app", &"x", &"--manifest", &"y"])), 2);
     assert_eq!(names(&root), [""; 0]);
 }
+
+#[test]
+fn a_map_needs_an_app_to_build_and_goldens_to_answer() {
+    let root = dir("reach_args");
+    let (out, map) = (root.join("o"), root.join("map.json"));
+    let args: [&[&dyn AsRef<std::ffi::OsStr>]; 6] = [
+        &[&"--app", &"x", &"--map", &map],
+        &[&"--app", &"x", &"--reach", &map, &"--goldens", &root],
+        &[&"--manifest", &"x", &"--reach", &map],
+        &[&"--manifest", &"x", &"--goldens", &root],
+        &[&"--manifest", &"x", &"--map", &map, &"--reach", &map, &"--goldens", &root],
+        // A map of some scenes would say that the others are new.
+        &[&"--manifest", &"x", &"--map", &map, &"home"],
+    ];
+    for more in args {
+        let mut all: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"draw", &"--out", &out];
+        all.extend(more);
+        assert_eq!(code(&run(&all)), 2);
+    }
+    assert_eq!(names(&root), [""; 0]);
+}
+
+/// Before the app is built: the manifest here doesn't exist, and nothing says so.
+#[cfg(unix)]
+#[test]
+fn a_map_that_cant_be_read_is_no_answer() {
+    let (app, root) = (dir("reach_map_app"), dir("reach_map"));
+    fake_app(&app, r#"["home"]"#, "good");
+    let map = root.join("map.json");
+    let draw = || {
+        let (driver, out) = (app.join("driver.json"), root.join("o"));
+        run(&[&"draw", &"--manifest", &"none", &"--driver", &driver, &"--out", &out, &"--reach", &map, &"--goldens", &root])
+    };
+    let ran = draw();
+    assert_eq!(code(&ran), 2);
+    assert!(stdout(&ran).contains("map.json"), "{}", stdout(&ran));
+    for bad in ["", "{}", r#"{"version":2}"#] {
+        fs::write(&map, bad).unwrap();
+        let ran = draw();
+        assert_eq!(code(&ran), 2);
+        assert!(stdout(&ran).contains("is not a map this version can read"), "{}", stdout(&ran));
+    }
+    assert_eq!(names(&root), ["map.json"]);
+}
