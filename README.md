@@ -2,8 +2,8 @@
 
 Draws a Rune app's scenes without a screen and compares pictures and accessibility trees with saved ones.
 
-**Status:** `draw`, `compare` and `accept` work. Drawing only the scenes a change reaches is not built yet. The plan is
-in [AGENTS.md](AGENTS.md).
+**Status:** `draw`, `compare` and `accept` work, and `draw` can leave out the scenes a change doesn't reach. The plan is in
+[AGENTS.md](AGENTS.md).
 
 ## What it answers
 
@@ -12,9 +12,8 @@ rune-goldens does this for [Rune](https://github.com/anomalyco/rune) apps:
 
 - which scenes look different, beyond a set tolerance, with a picture of the difference;
 - which elements lost their name or role, apart from any change in pixels;
-- the exact command that accepts a change, for the scenes named.
-
-Still to come: knowing which scenes a change can reach, so that only those are drawn.
+- the exact command that accepts a change, for the scenes named;
+- which scenes a change can reach, so that only those are drawn.
 
 It compares with what was saved: it can't say whether a design is good. Pictures are only comparable when they are drawn
 with the same renderer and fonts, so `compare` refuses two folders whose records of them differ.
@@ -49,6 +48,8 @@ started once for each (`--scene S --settle --snap ... --tree ...`).
 | `--out DIR` | The folder to make. It must be missing or empty, so that an old picture is never taken for a new one. |
 | `--driver FILE` | The Vulkan manifest of llvmpipe. By default `lvp_icd.json` or `lvp_icd.<arch>.json` in the `vulkan/icd.d` folder of `/etc`, `/usr/local/share` or `/usr/share`. |
 | `--jobs N` | How many scenes are drawn at once. By default as many as the machine has cores. |
+| `--map FILE` | Also saves what each scene reaches: [Only the scenes a change reaches](#only-the-scenes-a-change-reaches). |
+| `--reach FILE --goldens DIR` | Draws only the scenes that a change since that map reaches. |
 | `--timeout S` | The most seconds one start of the app may take (1 to 3600, default 60). Then it is stopped. |
 
 It is all or nothing: when a scene fails, takes too long, or gives a picture or tree that `compare` would refuse, the
@@ -87,6 +88,46 @@ processor. `renderer.library_sha256` is the SHA-256 of the driver's library, whi
 `fonts.system` says whether the machine's fonts could be read, which is always `false`. The fonts themselves are not
 listed: they are part of the app, so a change of them is a difference to look at. `compare` and `accept` read this file
 in both folders: keep it with the goldens.
+
+### Only the scenes a change reaches
+
+On main, save beside the goldens what each scene reached. On a change, draw with that map:
+
+```bash
+rune-goldens draw --manifest app/Cargo.toml --out goldens/ --map map.json                       # on main
+rune-goldens draw --manifest app/Cargo.toml --out new/ --reach map.json --goldens goldens/      # on a change
+rune-goldens compare goldens/ new/
+```
+
+`new/` holds every scene: those the change reaches are drawn, the others are copied from the goldens, and each scene
+that is drawn is listed with the reason. So `compare` gives the answer it gives after drawing all of them.
+
+A scene is not drawn when all of this is as it was for the map:
+
+- **Its code.** `--map` and `--reach` build the app with a counter in every function (stable rustc's `-Cprofile-generate`),
+  in cargo's folder for the target, so a normal build is not disturbed. The map holds a hash of the compiled code of
+  each function the scene ran, with the constants in it: texts, numbers, the bytes of `include_bytes!`. A changed
+  constant, macro or dependency shows there; a comment doesn't. A `static` counts for each function that refers to it.
+- **The files it looked at**, seen with `strace`: what they hold, and also whether a file it didn't find is still
+  missing. System libraries are among them. Not `/proc`, `/sys` and `/dev`.
+- **The rest:** the version of rune-goldens, the compiler, the renderer and its library, and the C libraries that build
+  scripts link.
+- **Its golden**, byte for byte what was drawn for the map. So a golden that was drawn elsewhere, or accepted within a
+  tolerance, doesn't answer, and its scene is drawn.
+
+What it can't tell, it draws. Good to know:
+
+- When nothing changed, one scene is still drawn: only that tells the renderer's name on this machine, which `compare`
+  needs. When it isn't the map's, all are drawn.
+- Code that walks over a section the linker gathers (`__start_X` to `__stop_X`, as the crate `linkme` does) counts as
+  changed when any entry in it changes. The order in which crates are linked is not seen.
+- A new or removed scene changes the app's list of scenes, which every scene reads: all are drawn.
+- A message of a panic holds its file and line. When lines are added to a file, the functions below them that can panic
+  count as changed. An app at another path counts as changed too, so use one path on main and on a change.
+- What the app gets from the network, or from the time of day, is not seen.
+- `--map` needs `strace` 6.6 or later. Both options need `--manifest`, rustc 1.100 or 1.101 (the profile's format changes with
+  LLVM), and no link-time optimization in the `dev` profile. When the app sets `target.*.rustflags` in cargo's configuration,
+  give all flags in `RUSTFLAGS`.
 
 ### `compare <goldens> <actual>`
 
@@ -175,7 +216,7 @@ after an update of Mesa all scenes are accepted together. While the goldens are 
 | --- | --- |
 | 0 | `draw`: every scene is drawn. `compare`: everything matches. `accept`: done. |
 | 1 | `compare`: something differs, or a golden has no new file. |
-| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, folders drawn with another renderer or fonts, a missing or broken `renderer.json`, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept` or `draw`, an app that can't be built or has no scenes, a scene that can't be drawn, no llvmpipe, an `--out` that isn't empty, or a command line that is wrong. 2 wins over 1. |
+| 2 | No answer, nothing done or not all: a scene with no golden, an empty `actual` folder, a missing folder, folders drawn with another renderer or fonts, a missing or broken `renderer.json`, a file that is unreadable, too large, a link or badly named, a broken tree, a folder for differences that is one of the two compared, an unknown scene in `accept` or `draw`, an app that can't be built or has no scenes, a map that can't be read, no `strace` for `--map`, a scene that can't be drawn, no llvmpipe, an `--out` that isn't empty, or a command line that is wrong. 2 wins over 1. |
 
 ## Speed
 
@@ -202,10 +243,15 @@ default) and the others the same bytes in both folders, and times the release bu
 
 The time is decoding the PNG files, and encoding the picture of each difference.
 
-`scripts/draw-fixture.sh` draws the three scenes of a small Rune app (`tests/fixture-app`) and checks that two runs, and
+`scripts/draw-fixture.sh` draws the scenes of a small Rune app (`tests/fixture-app`) and checks that two runs, and
 one that can't see the machine's fonts, give the same files. On 2026-12-25, on an Intel Xeon @ 2.10GHz with 4 cores,
-Linux 6.18, rustc 1.100.1, drawing them took 1406 ms with the app built. About a second of it is llvmpipe compiling
+Linux 6.18, rustc 1.100.1, drawing the three it had then took 1406 ms with the app built. About a second of it is llvmpipe compiling
 shaders: it keeps them for the run, so a later scene takes about a third of a second.
+
+`scripts/reach-fixture.sh` makes eleven checks on that app, most after one change to it, and checks that `compare` says the same after
+`draw --reach` as after drawing every scene, and that only the scenes named for the change were drawn. On 2026-12-28, on
+an Intel Xeon @ 2.60GHz with 4 cores, Linux 6.18, rustc 1.101.0, drawing its five scenes with `--map` took 9.7 s with Rune
+built, most of it building the app and reading its code, and the map was 8.9 MB.
 
 ## Build
 

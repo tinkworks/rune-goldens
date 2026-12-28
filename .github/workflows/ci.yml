@@ -114,7 +114,7 @@ jobs:
           path: ${{ steps.setup.outputs.deps-path }}
           key: ${{ steps.setup.outputs.deps-key }}
 
-  # A real Rune app, drawn twice and once without the machine's fonts. Beside `rust`, because building Rune takes
+  # A real Rune app, drawn twice and once without the machine's fonts; then `--reach` against full runs. Beside `rust`, because building Rune takes
   # longer than all of that job.
   draw:
     needs: scope
@@ -126,11 +126,12 @@ jobs:
         with:
           sha: ${{ inputs.ref }}
           skip: deps
-      - name: Install llvmpipe and a font to hide
+      - name: Install llvmpipe, a font to hide and strace
         run: |
           sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1 fonts-dejavu-core
+          sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1 fonts-dejavu-core strace
       - run: scripts/draw-fixture.sh
+      - run: scripts/reach-fixture.sh
 
   # No compiling: dependencies, written rules, Cargo.lock, unused dependencies, workflows, shell, spelling.
   policy:

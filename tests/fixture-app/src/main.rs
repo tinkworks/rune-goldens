@@ -1,16 +1,35 @@
-//! A small Rune app with three scenes. Its text asks for what only the machine's fonts have, a family by name and
+//! A small Rune app with five scenes. Its text asks for what only the machine's fonts have, a family by name and
 //! characters that Rune's own fonts lack, so that a drawing that reads a system font looks different. The scene `system` turns those fonts on itself, which wins over
 //! `RUNE_SYSTEM_FONTS=off`.
+
+mod pages;
 
 use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, col, el, text};
 
 #[derive(Default)]
-struct State {
-    on: bool,
+enum Page {
+    #[default]
+    Switch,
+    Badge,
+    Notice,
 }
 
-fn view(s: &State, _: &mut Cx<State>) -> El {
+#[derive(Default)]
+struct State {
+    on: bool,
+    page: Page,
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    match s.page {
+        Page::Switch => switch(s),
+        Page::Badge => pages::badge(cx),
+        Page::Notice => pages::notice(cx),
+    }
+}
+
+fn switch(s: &State) -> El {
     let t = tok::theme(true);
     let label = text(if s.on { "Lights on" } else { "Lights off" }).font(type_::TITLE).color(t.text);
     let system = text("\u{65E5}\u{672C} \u{1F600} \u{05D0}").font(type_::TITLE).color(t.text);
@@ -34,6 +53,8 @@ fn main() {
         scenes: &[
             ("off", |s| s.on = false),
             ("on", |s| s.on = true),
+            ("badge", |s| s.page = Page::Badge),
+            ("notice", |s| s.page = Page::Notice),
             ("system", |_| rune::text::set_system_fonts(true)),
         ],
         families: ("DejaVu Serif, Inter", "DejaVu Sans Mono"),
