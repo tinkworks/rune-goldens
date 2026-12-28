@@ -62,7 +62,15 @@ edit() {
     if cmp -s "$app/$1" "$root/before"; then echo "nothing to change in $1" >&2; exit 1; fi
 }
 
-check "no change" 0 ""
+# When nothing changed, the first scene is drawn to learn the renderer's name.
+check "no change" 0 "badge"
+
+cp "$root/map.json" "$root/map-of-main.json"
+sed -i 's/"renderer":"llvmpipe/"renderer":"another llvmpipe/' "$root/map.json"
+if cmp -s "$root/map.json" "$root/map-of-main.json"; then echo "the map doesn't name the renderer" >&2; exit 1; fi
+check "a map of another renderer" 0 "badge"
+grep -q '^draw  *the other 4: the renderer is another one' "$root/$n/text"
+mv "$root/map-of-main.json" "$root/map.json"
 
 edit assets/badge.txt 's/New/Old/'
 check "an asset in the program, of one scene" 1 "badge"
@@ -81,11 +89,11 @@ check "a function that three scenes run" 1 "off on system"
 restore
 
 edit src/pages.rs 's/^\/\/! Pages that/\/\/! The pages that/'
-check "a comment" 0 ""
+check "a comment" 0 "badge"
 restore
 
 edit src/pages.rs '$a\#[allow(dead_code, reason = "nothing calls it")]\npub(crate) fn unused() -> u32 {\n    7\n}'
-check "a function nothing calls" 0 ""
+check "a function nothing calls" 0 "badge"
 restore
 
 edit Cargo.toml '$a\[profile.dev.package.fixture-app]\nopt-level = 1'

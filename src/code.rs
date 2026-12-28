@@ -11,7 +11,9 @@
 //! - So when none of the things a scene reached has changed, the scene runs the same instructions on the same data. The
 //!   first instruction that differs would be in one of them. This holds for a changed constant, an inlined function and
 //!   a trait method that is chosen differently, none of which a list of changed source files shows.
-//! - A name that no object defines comes from Rust's own libraries or the system's. The version of the compiler stands
+//! - `__start_X` and `__stop_X` are the linker's: the ends of what it gathers from all sections named `X`, for code that
+//!   walks over them. No object defines them, so each stands here for all those sections.
+//! - Any other name that no object defines comes from Rust's own libraries or the system's. The version of the compiler stands
 //!   for the first, the files a scene opens for the second.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -59,6 +61,8 @@ struct Part {
     items: Vec<(String, Item)>,
     counters: Vec<(u64, String)>,
     startup: Vec<(Hash, BTreeSet<String>)>,
+    /// What this object adds to each section the linker gathers, by the section's name.
+    gathered: BTreeMap<String, Item>,
 }
 
 /// Reads the objects and archives, each with the name of its crate.
@@ -98,7 +102,13 @@ fn join(parts: Vec<Part>) -> Code {
     let mut code = Code::default();
     let mut found: HashMap<String, (Item, BTreeSet<Hash>)> = HashMap::new();
     let mut startup = BTreeSet::new();
+    let mut gathered: BTreeMap<String, (Item, Vec<Hash>)> = BTreeMap::new();
     for part in parts {
+        for (section, item) in part.gathered {
+            let (known, hashes) = gathered.entry(section).or_insert_with(|| (item.clone(), Vec::new()));
+            hashes.push(item.hash);
+            known.refs.extend(item.refs);
+        }
         code.counters.extend(part.counters);
         for (name, item) in part.items {
             match found.get_mut(&name) {
@@ -121,6 +131,16 @@ fn join(parts: Vec<Part>) -> Code {
     let one = |hashes: &BTreeSet<Hash>| hashes.iter().fold(Sha256::new(), Digest::chain_update).finalize().into();
     code.startup = one(&startup);
     code.items = found.into_iter().map(|(name, (item, hashes))| (name, Item { hash: one(&hashes), ..item })).collect();
+    for (section, (item, mut hashes)) in gathered {
+        // cargo names the crates in the order they were built, which differs from run to run. Not a set: two objects can
+        // add the same bytes, and then there are two entries.
+        hashes.sort_unstable();
+        let hash = hashes.iter().fold(Sha256::new(), Digest::chain_update).finalize().into();
+        for end in ["__start_", "__stop_"] {
+            // The linker makes the name only when no object defines it.
+            code.items.entry(format!("{end}{section}")).or_insert_with(|| Item { hash, ..item.clone() });
+        }
+    }
     code
 }
 
@@ -163,9 +183,15 @@ fn of_the_profile(name: &str) -> bool {
 }
 
 /// LLVM's own names of constants that have none in the source. They hold a number that changes with the constants before
-/// them, so what they stand for is read instead.
-fn numbered(name: &str) -> bool {
-    [".L", "anon.", "alloc_", "vtable.", "switch.table"].iter().any(|start| name.starts_with(start))
+/// them, so what they stand for is read instead. Only names other objects can't see: an exported `alloc_page` is a
+/// function like any other, and other objects refer to it by that name.
+fn numbered<'d>(symbol: &impl ObjectSymbol<'d>, name: &str) -> bool {
+    symbol.is_local() && [".L", "anon.", "alloc_", "vtable.", "switch.table"].iter().any(|start| name.starts_with(start))
+}
+
+/// Whether the linker makes `__start_<name>` and `__stop_<name>` for a section: when its name could be one in C.
+fn gathers(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn part(krate: &str, bytes: &[u8]) -> Result<Part, String> {
@@ -181,7 +207,7 @@ fn part(krate: &str, bytes: &[u8]) -> Result<Part, String> {
             continue;
         }
         let name = symbol.name().map_err(text)?;
-        if name.is_empty() || of_the_profile(name) || numbered(name) {
+        if name.is_empty() || of_the_profile(name) || numbered(&symbol, name) {
             continue;
         }
         if symbol.kind() == SymbolKind::Text {
@@ -212,6 +238,14 @@ fn part(krate: &str, bytes: &[u8]) -> Result<Part, String> {
         let name = section.name().map_err(text)?;
         if name.starts_with(".init_array") || name.starts_with(".ctors") || name.starts_with(".preinit_array") {
             part.startup.push(reader.content(section.index(), 0)?);
+        }
+        if gathers(name) && !of_the_profile(name) {
+            let (hash, refs) = reader.content(section.index(), 0)?;
+            let item = Item { krate: krate.to_owned(), hash, refs: BTreeSet::new(), counted: false };
+            // An object can hold several of one name: the linker keeps their order.
+            let known = part.gathered.entry(name.to_owned()).or_insert(Item { hash: Hash::default(), ..item });
+            known.hash = Sha256::new().chain_update(known.hash).chain_update(hash).finalize().into();
+            known.refs.extend(refs);
         }
     }
     Ok(part)
@@ -301,7 +335,7 @@ impl Reader<'_, '_> {
         if of_the_profile(name) {
             return Ok(Target::Counter);
         }
-        if let (true, Some(section)) = (name.is_empty() || numbered(name), symbol.section_index()) {
+        if let (true, Some(section)) = (name.is_empty() || numbered(&symbol, name), symbol.section_index()) {
             let place = symbol.address();
             return Ok(match self.section(section, place.cast_signed(), depth, refs)? {
                 Target::Known(what) => Target::Known(format!("{what}+{place}")),
@@ -439,6 +473,70 @@ static TABLE: [fn(u32) -> u32; 2] = [far, far];
         assert_eq!(changed("added", "const SIZE: f64 = 1.5;", more), [""; 0]);
         // `two` can panic, and the message has its line.
         assert_eq!(changed("line", "const SIZE", "\nconst SIZE"), ["two"]);
+    }
+
+    /// The code of several objects, one for each source.
+    fn link(name: &str, sources: &[&str]) -> Code {
+        let objects = sources.iter().enumerate().map(|(i, source)| object(&format!("{name}_{i}"), source));
+        join(objects.flat_map(|bytes| parts("app", &bytes).unwrap()).collect())
+    }
+
+    /// Regression: an exported function was taken for a constant of LLVM's because of its name, and had no hash.
+    #[test]
+    fn an_exported_function_named_like_a_constant_is_seen() {
+        for name in ["alloc_page", "vtable.page", "anon.page", "switch.table.page"] {
+            let caller = format!(
+                r#"unsafe extern "C" {{ #[link_name = "{name}"] safe fn page(x: u32) -> u32; }}
+                #[unsafe(no_mangle)] pub fn caller(x: u32) -> u32 {{ page(x) }}"#
+            );
+            let hash = |number: u32| {
+                let page = format!(r#"#[unsafe(export_name = "{name}")] pub extern "C" fn page(x: u32) -> u32 {{ x ^ {number} }}"#);
+                let code = link(&format!("exported_{number}"), &[&caller, &page]);
+                assert!(code.reached(&ran(&["caller", name])).unwrap().contains(name), "{name}");
+                code.items[name].hash
+            };
+            assert_ne!(hash(3), hash(9), "{name}");
+            assert_eq!(hash(3), hash(3), "{name}");
+        }
+    }
+
+    /// Regression: code that walks over a section refers only to its ends, which no object defines.
+    #[test]
+    fn an_entry_added_to_a_section_the_linker_gathers_is_seen() {
+        let walk = r#"
+unsafe extern "C" { #[link_name = "__start_pages"] static START: usize; #[link_name = "__stop_pages"] static STOP: usize; }
+#[unsafe(no_mangle)] pub fn walk() -> usize { (&raw const STOP as usize) - (&raw const START as usize) }
+"#;
+        let entry = |name: &str, body: &str| {
+            format!(
+                r#"#[used] #[unsafe(link_section = "pages")] static {name}: fn() -> u32 = {{
+                #[unsafe(export_name = "page_{name}")] fn page() -> u32 {{ {body} }} page }};"#
+            )
+        };
+        let (a, b) = (entry("A", "1"), entry("B", "2"));
+        let number = r#"#[used] #[unsafe(link_section = "pages")] static N: u32 = 7;"#;
+        let ends = |code: &Code| ["__start_pages", "__stop_pages"].map(|end| code.items[end].hash);
+        let old = link("gathered_old", &[walk, &a, number]);
+        for (what, new) in [
+            ("in an object that has one", link("gathered_same", &[walk, &format!("{a}{b}"), number])),
+            ("in another object", link("gathered_other", &[walk, &a, number, &b])),
+            ("with the bytes of one that is there", link("gathered_equal", &[walk, &a, number, number])),
+        ] {
+            let (was, is) = (ends(&old), ends(&new));
+            assert!(was[0] != is[0] && was[1] != is[1], "{what}");
+        }
+        assert_eq!(ends(&old), ends(&link("gathered_order", &[number, &a, walk])), "cargo's order of the crates doesn't count");
+
+        // An entry's function counts when it ran, and only then.
+        let reached = old.reached(&ran(&["walk"])).unwrap();
+        assert!(reached.contains("__start_pages") && !reached.contains("page_A"));
+        assert!(old.reached(&ran(&["walk", "page_A"])).unwrap().contains("page_A"));
+    }
+
+    #[test]
+    fn sections_the_linker_gathers_have_names_of_c() {
+        assert!(["pages", "_p1", "linkme_PAGES"].into_iter().all(gathers));
+        assert!(!["", ".text", ".data.pages", "1p", "a.b", "a-b"].into_iter().any(gathers));
     }
 
     #[test]

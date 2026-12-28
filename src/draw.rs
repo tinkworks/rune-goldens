@@ -259,6 +259,12 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
             text.push_str(&format!("draw      {scene}: {why}\n"));
             reached.push(scene);
         }
+        // Only drawing tells the renderer's name, which holds the vector width of this processor.
+        if reached.is_empty() && !kept.is_empty() {
+            let (scene, _, _) = kept.remove(0);
+            text.push_str(&format!("draw      {scene}: nothing changed, and one scene has to tell the renderer\n"));
+            reached.push(scene);
+        }
     }
     drawn.add(&reached, &app, &work, options, record)?;
     // The goldens answer for a scene only when this machine would have drawn it with the same renderer.
@@ -275,9 +281,6 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
         for (kind, bytes) in [(Kind::Picture, picture), (Kind::Tree, tree)] {
             scene::write_atomic(&work.scenes(), &kind.file_name(scene), bytes).map_err(|e| one(e.0))?;
         }
-    }
-    if let (true, Some((map, _))) = (reached.is_empty(), &map) {
-        drawn.renderers.insert(map.renderer.clone());
     }
     let mut renderers = drawn.renderers.into_iter();
     let (Some(name), None) = (renderers.next(), renderers.next()) else {

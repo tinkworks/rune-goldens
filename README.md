@@ -117,6 +117,10 @@ A scene is not drawn when all of this is as it was for the map:
 
 What it can't tell, it draws. Good to know:
 
+- When nothing changed, one scene is still drawn: only that tells the renderer's name on this machine, which `compare`
+  needs. When it isn't the map's, all are drawn.
+- Code that walks over a section the linker gathers (`__start_X` to `__stop_X`, as the crate `linkme` does) counts as
+  changed when any entry in it changes. The order in which crates are linked is not seen.
 - A new or removed scene changes the app's list of scenes, which every scene reads: all are drawn.
 - A message of a panic holds its file and line. When lines are added to a file, the functions below them that can panic
   count as changed. An app at another path counts as changed too, so use one path on main and on a change.
@@ -244,7 +248,7 @@ one that can't see the machine's fonts, give the same files. On 2026-12-25, on a
 Linux 6.18, rustc 1.100.1, drawing the three it had then took 1406 ms with the app built. About a second of it is llvmpipe compiling
 shaders: it keeps them for the run, so a later scene takes about a third of a second.
 
-`scripts/reach-fixture.sh` makes ten changes to that app, one at a time, and checks that `compare` says the same after
+`scripts/reach-fixture.sh` makes eleven checks on that app, most after one change to it, and checks that `compare` says the same after
 `draw --reach` as after drawing every scene, and that only the scenes named for the change were drawn. On 2026-12-28, on
 an Intel Xeon @ 2.60GHz with 4 cores, Linux 6.18, rustc 1.101.0, drawing its five scenes with `--map` took 9.7 s with Rune
 built, most of it building the app and reading its code, and the map was 8.9 MB.
