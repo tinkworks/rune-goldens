@@ -1,8 +1,10 @@
 //! `compare <goldens> <actual>`: every scene of two folders, pictures and trees.
 //!
 //! Exit codes (also in the README): 0 everything matches, 1 something differs, 2 no answer. No answer is
-//! a scene with no golden, a file that can't be read or is refused, an empty `actual` folder, or an output that
-//! can't be written. It wins over 1, because a check that couldn't look at everything has not found only differences.
+//! a scene with no golden, a file that can't be read or is refused, an empty `actual` folder, an output that
+//! can't be written, or two folders whose records (`renderer.json`) are missing or name another renderer or fonts:
+//! then no scene is compared. It wins over 1, because a check that couldn't look at everything has not found only
+//! differences.
 //! A golden that has no new file is a difference (1) and names the file.
 //!
 //! Scenes are compared on several threads, at most `MAX_IN_WORK` at once, and the text is written afterwards in the
@@ -15,6 +17,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::picture::{self, Picture};
+use crate::record;
 use crate::scene::{self, Item, Kind, Unusable, escape};
 use crate::tree;
 
@@ -57,6 +60,24 @@ enum Status {
 pub(crate) struct Outcome {
     pub(crate) code: u8,
     pub(crate) text: String,
+}
+
+/// Whether the records of both folders say that one renderer drew them, with the same fonts. Goldens without any scene
+/// need no record: nothing is compared with them, and `accept` brings the first one.
+fn same_renderer(goldens: &Path, actual: &Path, no_goldens: bool) -> Result<(), String> {
+    let (old, new) = match (record::read(goldens), record::read(actual)) {
+        (Ok(old), Ok(new)) => (old, new),
+        (Err(_), Ok(_)) if no_goldens => return Ok(()),
+        (old, new) => {
+            let missing: Vec<String> = [old.err().filter(|_| !no_goldens), new.err()].into_iter().flatten().collect();
+            return Err(missing.join("\n  "));
+        }
+    };
+    let differences = old.differences(&new);
+    if no_goldens || differences.is_empty() {
+        return Ok(());
+    }
+    Err(format!("the goldens and the new files were not drawn with the same renderer and fonts\n  {}", differences.join("\n  ")))
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -109,6 +130,9 @@ pub(crate) fn run(goldens: &Path, actual: &Path, options: &Options) -> Outcome {
     // Only now, so that a run with nothing new leaves no old picture of the difference either.
     if actual_items.is_empty() {
         return no_answer(format!("no pictures or trees in \"{}\", nothing to compare", escape(&actual.display().to_string())));
+    }
+    if let Err(why) = same_renderer(goldens, actual, golden_items.is_empty()) {
+        return no_answer(why);
     }
     let (mut matched, mut differ, mut unanswered) = (0usize, 0usize, 0usize);
     let mut text = String::new();

@@ -21,17 +21,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::code::Code;
 use crate::compare::{MATCH, NO_ANSWER, Outcome, in_parallel};
 use crate::reach::{Map, Run, Seen};
+use crate::record::{self, Record};
 use crate::scene::{self, Kind, escape, shown};
 use crate::{cargo, code, picture, process, profile, reach, rune, trace};
 
-/// The file beside the pictures that says what drew them.
-pub(crate) const RECORD: &str = "renderer.json";
 /// The largest driver library read, to hash it.
 const MAX_LIBRARY_BYTES: u64 = 256 << 20;
 /// The largest file `--tree` writes that is read. It holds every element, not only the accessibility tree.
@@ -69,27 +68,6 @@ pub(crate) enum Reach {
 pub(crate) enum App {
     Program(PathBuf),
     Build { manifest: PathBuf, bin: Option<String> },
-}
-
-#[derive(Serialize)]
-struct Record<'a> {
-    version: u32,
-    renderer: Renderer<'a>,
-    fonts: Fonts,
-}
-
-#[derive(Serialize)]
-struct Renderer<'a> {
-    /// As the driver names itself.
-    name: &'a str,
-    /// Of the driver's library.
-    library_sha256: &'a str,
-}
-
-#[derive(Serialize)]
-struct Fonts {
-    /// Whether the app could read the machine's fonts. Always false: it has only its own.
-    system: bool,
 }
 
 pub(crate) fn run(options: &Options) -> Outcome {
@@ -305,7 +283,8 @@ fn draw(options: &Options) -> Result<String, Vec<String>> {
     let (Some(name), None) = (renderers.next(), renderers.next()) else {
         return Err(one("the scenes were not all drawn with one renderer".to_owned()));
     };
-    write_record(&work, &name, &digest).map_err(one)?;
+    let bytes = Record::new(name.clone(), digest).to_bytes().map_err(one)?;
+    scene::write_atomic(&work.scenes(), record::FILE, &bytes).map_err(|e| one(e.0))?;
     text.push_str(&format!("{} scenes drawn in {} with {}\n", reached.len(), shown(&options.out), escape(&name)));
     if map.is_some() {
         text.push_str(&format!("{} scenes taken from the goldens: nothing they reach has changed\n", kept.len()));
@@ -336,13 +315,6 @@ fn look_into(manifest: &Path, bin: Option<&str>, cwd: &Path, digest: &str, jobs:
         libraries,
     };
     Ok((built.program, run, code))
-}
-
-fn write_record(work: &Work, name: &str, digest: &str) -> Result<(), String> {
-    let record = Record { version: 1, renderer: Renderer { name, library_sha256: digest }, fonts: Fonts { system: false } };
-    let mut bytes = serde_json::to_vec_pretty(&record).map_err(|e| format!("can't write {RECORD}: {e}"))?;
-    bytes.push(b'\n');
-    scene::write_atomic(&work.scenes(), RECORD, &bytes).map_err(|e| e.0)
 }
 
 /// Fails when strace can't trace a program here.
