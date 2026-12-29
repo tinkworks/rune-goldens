@@ -31,8 +31,9 @@ The `props` modules hold property tests ([tear](https://github.com/anomalyco/tea
 `PBT_SEED=<n> PBT_MAX_RUNS=50000 cargo test props`; a bug they find gets a named regression test.
 
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
-shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules and
-lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the
+shellcheck and typos; on a pull request also nagz, advisory: its warnings never fail the job, the clippy step decides.
+`ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules, lock-rules, nagz and
+release-plan, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the
 template, so a bump is made there and copied out, never here.
 
 ## Main is red
